@@ -63,10 +63,12 @@
 
 	# HSTS (SCR-VTX-606, SPA-8367): browsers only honour it over HTTPS, so a
 	# plain-HTTP ":80" gateway behind a TLS-terminating tunnel still gets it
-	# end to end. Start short per the security team (300–86400 s, no
-	# includeSubDomains, no preload) and raise PACA_HSTS_MAX_AGE in steps.
+	# end to end. No includeSubDomains, no preload. Security team roadmap
+	# (15/11/2026), each step held at least one old max-age before the next:
+	# 86400 → 604800 → 2592000 → 31536000. Step 2/4 = 604800 (SPA-11031).
+	# PACA_HSTS_MAX_AGE overrides the default.
 	header {
-		Strict-Transport-Security "max-age={$PACA_HSTS_MAX_AGE:86400}"
+		Strict-Transport-Security "max-age={$PACA_HSTS_MAX_AGE:604800}"
 		X-Frame-Options "DENY"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
