@@ -235,6 +235,8 @@ export function createSocketServer(
 				}
 
 				await setProjectPermissions(sessionRedis, socket.id, projectId, perms);
+				// A socket that left while we awaited must not be put into rooms.
+				if (!socket.connected) return;
 
 				const joinedNamespaces = syncProjectRooms(socket, projectId, perms);
 				logger.debug(
