@@ -395,12 +395,20 @@ describe("realtime session lifetime (SCR-VTX-627)", () => {
 		});
 		const { client, events } = await connect(h, token, { reconnection: true });
 		await join(h, client, tasksRoom("a"));
+		// One delivered event gives the client an offset — what a client sends
+		// to ask for recovery of everything after it.
+		await emitAndCollect(h, tasksRoom("a"), "before");
 		const firstId = client.id;
 
 		// Removed from the project, then the network drops.
 		h.api.project.set(`${token}|${PROJECT}`, { status: 404 });
 		client.io.engine.close();
 		await waitFor(() => !client.connected, 2000, "client drop");
+		await waitFor(
+			() => h.server.io.of("/").sockets.size === 0,
+			2000,
+			"server-side drop",
+		);
 		await emitAndCollect(h, tasksRoom("a"), "while-away");
 
 		await waitFor(() => client.connected, 3000, "reconnect");
@@ -408,7 +416,7 @@ describe("realtime session lifetime (SCR-VTX-627)", () => {
 
 		expect(client.recovered).toBeFalsy();
 		expect(client.id).not.toBe(firstId);
-		expect(tags(events)).toEqual([]);
+		expect(tags(events)).toEqual(["before"]);
 		expect(serverSocketOf(h, client).rooms.has(tasksRoom("a"))).toBe(false);
 	});
 });
