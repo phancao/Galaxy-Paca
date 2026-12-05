@@ -30,6 +30,16 @@
 //
 // A "leave" event removes the socket from all namespace rooms for that project.
 //
+// After the handshake
+// -------------------
+// The checks above run once. session-guard.ts keeps them true for the life of
+// the connection: the socket is disconnected when its token expires or the API
+// starts rejecting it, and leaves a project's rooms once the user loses
+// permission there (SCR-VTX-627). Connection state recovery is deliberately
+// OFF: Socket.IO restores the old rooms and replays missed packets before any
+// middleware runs, so a recovered socket would receive project events no
+// permission check had looked at. Clients re-emit "join" on every connect.
+//
 // Client-side example (using socket.io-client):
 //
 //   const socket = io("http://localhost", {
@@ -43,12 +53,15 @@ import { createServer } from "node:http";
 import type Redis from "ioredis";
 import type { Logger } from "pino";
 import { Server } from "socket.io";
-import { fetchProjectPermissions, verifyTokenWithAPI } from "./api-client.ts";
+import {
+	ApiStatusError,
+	fetchProjectPermissions,
+	verifyTokenWithAPI,
+} from "./api-client.ts";
 import { extractTokenFromCookieHeader } from "./auth.ts";
 import type { Config } from "./config.ts";
 import {
 	type EventNamespace,
-	hasProjectPermission,
 	NAMESPACE_PERMISSIONS,
 	projectRoomName,
 	userNotificationRoom,
@@ -59,6 +72,7 @@ import {
 	saveSession,
 	setProjectPermissions,
 } from "./session.ts";
+import { startSessionGuard, syncProjectRooms } from "./session-guard.ts";
 
 // Augment Socket.IO's socket data type.
 declare module "socket.io" {
@@ -69,6 +83,11 @@ declare module "socket.io" {
 		// rawToken is kept in memory only (never persisted) so the socket can
 		// re-call the API when joining a project room.
 		rawToken: string;
+		// expiresAt is the token's exp in epoch ms (null when it has none).
+		expiresAt: number | null;
+		// projects the socket currently holds at least one room of; the
+		// session guard re-checks permission for each of them.
+		projects: Set<string>;
 	}
 }
 
@@ -97,9 +116,7 @@ export function createSocketServer(
 			origin: config.cors.origins,
 			credentials: true,
 		},
-		connectionStateRecovery: {
-			maxDisconnectionDuration: 2 * 60 * 1000,
-		},
+		// No connectionStateRecovery — see "After the handshake" above.
 	});
 
 	// ── Auth middleware ────────────────────────────────────────────────────────
@@ -125,6 +142,11 @@ export function createSocketServer(
 
 		try {
 			const authResult = await verifyTokenWithAPI(config.apiUrl, token);
+			if (authResult.expiresAt !== null && authResult.expiresAt <= Date.now()) {
+				// The API and this process disagree about the clock; ours wins
+				// because ours is the one that would have to cut the socket.
+				throw new Error("token already expired");
+			}
 
 			// Persist the session in Valkey for auditing and recovery purposes.
 			const session: Session = {
@@ -142,6 +164,8 @@ export function createSocketServer(
 			socket.data.username = authResult.username;
 			socket.data.tenant = authResult.tenant;
 			socket.data.rawToken = token;
+			socket.data.expiresAt = authResult.expiresAt;
+			socket.data.projects = new Set();
 
 			next();
 		} catch (err) {
@@ -168,23 +192,41 @@ export function createSocketServer(
 			"joined user notification room",
 		);
 
+		const guard = startSessionGuard(socket, {
+			apiUrl: config.apiUrl,
+			revalidateIntervalMs: config.revalidateIntervalMs,
+			logger,
+		});
+
 		// Join namespace-scoped rooms for a project.  Fetches project permissions
-		// once and joins only the rooms the user is allowed to see:
-		//   project:<projectId>:tasks  (if user has tasks.read)
-		//   project:<projectId>:docs   (if user has docs.read)
+		// and places the socket in exactly the rooms the user may see now —
+		// joining the permitted ones and leaving any it held from an earlier
+		// join that are no longer permitted:
+		//   project:<projectId>:tasks      (if user has tasks.read)
+		//   project:<projectId>:workflows  (if user has workflows.read)
 		socket.on("join", async (data: { projectId?: string }) => {
 			const projectId = data?.projectId;
 			if (!projectId || typeof projectId !== "string") return;
 
 			try {
-				const perms = await fetchProjectPermissions(
-					config.apiUrl,
-					socket.data.rawToken,
-					projectId,
-				);
+				let perms: Record<string, boolean> | null;
+				try {
+					perms = await fetchProjectPermissions(
+						config.apiUrl,
+						socket.data.rawToken,
+						projectId,
+					);
+				} catch (err) {
+					if (!(err instanceof ApiStatusError && err.status === 403)) {
+						throw err;
+					}
+					perms = null;
+				}
+				if (!socket.connected) return;
 
 				if (perms === null) {
-					// User is not a member of this project — silently ignore.
+					// Not a member (any more) — drop whatever rooms it still held.
+					syncProjectRooms(socket, projectId, null);
 					logger.debug(
 						{ userId, projectId },
 						"join rejected: not a project member",
@@ -193,18 +235,10 @@ export function createSocketServer(
 				}
 
 				await setProjectPermissions(sessionRedis, socket.id, projectId, perms);
+				// A socket that left while we awaited must not be put into rooms.
+				if (!socket.connected) return;
 
-				const joinedNamespaces: string[] = [];
-				for (const [ns, requiredPerm] of Object.entries(
-					NAMESPACE_PERMISSIONS,
-				)) {
-					if (hasProjectPermission(perms, requiredPerm)) {
-						socket.join(
-							projectRoomName(tenant, projectId, ns as EventNamespace),
-						);
-						joinedNamespaces.push(ns);
-					}
-				}
+				const joinedNamespaces = syncProjectRooms(socket, projectId, perms);
 				logger.debug(
 					{ userId, projectId, joinedNamespaces },
 					"joined project rooms",
@@ -221,10 +255,12 @@ export function createSocketServer(
 			for (const ns of Object.keys(NAMESPACE_PERMISSIONS)) {
 				socket.leave(projectRoomName(tenant, projectId, ns as EventNamespace));
 			}
+			socket.data.projects.delete(projectId);
 			logger.debug({ userId, projectId }, "left project rooms");
 		});
 
 		socket.on("disconnect", async (reason) => {
+			guard.stop();
 			logger.info(
 				{ userId, socketId: socket.id, reason },
 				"client disconnected",
