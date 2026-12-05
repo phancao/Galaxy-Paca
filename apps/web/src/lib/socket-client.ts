@@ -49,8 +49,7 @@ async function reauth(s: Socket): Promise<void> {
 	try {
 		await apiClient.instance.get("/users/me/global-permissions");
 	} catch (err) {
-		const status = (err as { response?: { status?: number } }).response
-			?.status;
+		const status = (err as { response?: { status?: number } }).response?.status;
 		// 401/403: refresh failed or the account is blocked — the app's own
 		// error handling takes over. Anything else is transient: try again.
 		if (status !== 401 && status !== 403) scheduleReauth(s);
