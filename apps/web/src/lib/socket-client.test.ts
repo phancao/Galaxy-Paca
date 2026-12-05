@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 function createMockSocket() {
 	return {
 		connected: false,
+		active: false,
 		connect: vi.fn(),
 		disconnect: vi.fn(),
 		emit: vi.fn(),
@@ -22,6 +23,12 @@ const { mockSocketFactory, mockSocket } = vi.hoisted(() => {
 
 vi.mock("socket.io-client", () => ({
 	io: mockSocketFactory,
+}));
+
+const { mockApiGet } = vi.hoisted(() => ({ mockApiGet: vi.fn() }));
+
+vi.mock("./api-client", () => ({
+	apiClient: { instance: { get: mockApiGet } },
 }));
 
 // Import after mocking so the module-level `io` call uses our mock.
@@ -119,6 +126,104 @@ describe("socket-client", () => {
 			// No connectSocket() call — socket is null.
 			joinProject("proj-123");
 			expect(mockSocket.emit).not.toHaveBeenCalled();
+		});
+	});
+
+	// SCR-VTX-627: the server cuts sockets whose token expired or was rejected.
+	describe("re-authentication after the server ends the session", () => {
+		// handler returns the listener the client registered for an event.
+		function handler(event: string): (...args: unknown[]) => void {
+			const call = mockSocket.on.mock.calls.findLast(
+				([name]) => name === event,
+			);
+			if (!call) throw new Error(`no ${event} handler registered`);
+			return call[1] as (...args: unknown[]) => void;
+		}
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+			mockSocket.active = false;
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it("refreshes the session and reconnects after a server disconnect", async () => {
+			mockApiGet.mockResolvedValue({ status: 200 });
+			connectSocket();
+
+			handler("disconnect")("io server disconnect");
+			expect(mockApiGet).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1_000);
+
+			expect(mockApiGet).toHaveBeenCalledWith("/users/me/global-permissions");
+			expect(mockSocket.connect).toHaveBeenCalledTimes(1);
+		});
+
+		it("does nothing for disconnects Socket.IO already retries or the user asked for", async () => {
+			connectSocket();
+
+			handler("disconnect")("transport close");
+			handler("disconnect")("io client disconnect");
+			await vi.advanceTimersByTimeAsync(120_000);
+
+			expect(mockApiGet).not.toHaveBeenCalled();
+			expect(mockSocket.connect).not.toHaveBeenCalled();
+		});
+
+		it("re-authenticates when the handshake is refused and Socket.IO gave up", async () => {
+			mockApiGet.mockResolvedValue({ status: 200 });
+			connectSocket();
+
+			mockSocket.active = true; // still retrying on its own
+			handler("connect_error")(new Error("xhr poll error"));
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(mockApiGet).not.toHaveBeenCalled();
+
+			mockSocket.active = false; // refused by the server's auth middleware
+			handler("connect_error")(new Error("invalid or expired token"));
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(mockApiGet).toHaveBeenCalledTimes(1);
+			expect(mockSocket.connect).toHaveBeenCalledTimes(1);
+		});
+
+		it("stops when the session is really over", async () => {
+			mockApiGet.mockRejectedValue({ response: { status: 401 } });
+			connectSocket();
+
+			handler("disconnect")("io server disconnect");
+			await vi.advanceTimersByTimeAsync(120_000);
+
+			expect(mockApiGet).toHaveBeenCalledTimes(1);
+			expect(mockSocket.connect).not.toHaveBeenCalled();
+		});
+
+		it("backs off and retries when the API is unreachable", async () => {
+			mockApiGet
+				.mockRejectedValueOnce(new Error("Network Error"))
+				.mockResolvedValueOnce({ status: 200 });
+			connectSocket();
+
+			handler("disconnect")("io server disconnect");
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(mockApiGet).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(1_999);
+			expect(mockApiGet).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(mockApiGet).toHaveBeenCalledTimes(2);
+			expect(mockSocket.connect).toHaveBeenCalledTimes(1);
+		});
+
+		it("logout cancels a pending re-authentication", async () => {
+			connectSocket();
+
+			handler("disconnect")("io server disconnect");
+			disconnectSocket();
+			await vi.advanceTimersByTimeAsync(120_000);
+
+			expect(mockApiGet).not.toHaveBeenCalled();
+			expect(mockSocket.connect).not.toHaveBeenCalled();
 		});
 	});
 
