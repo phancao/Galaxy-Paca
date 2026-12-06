@@ -54,6 +54,24 @@
 	}
 }
 
+# -- Plugin asset caching -----------------------------------------------------
+#
+# import plugin_cache <matcher> "<Cache-Control for a hit>"
+#
+# The long Cache-Control is only for files that exist: it is deferred and
+# matched on 2xx/304, so a file_server 404 (plugin not installed yet, typo,
+# removed version) is never pinned in browsers or the CDN edge as
+# "immutable" (SPA-12232, Bugbase 38f43bae). Everything else — the 404 and
+# any other error — keeps the immediate "no-store", so the edge does not
+# apply its own default caching to the miss either.
+(plugin_cache) {
+	header {args[0]} Cache-Control "no-store"
+	header {args[0]} {
+		Cache-Control "{args[1]}"
+		match status 2xx 304
+	}
+}
+
 {$SITE_ADDRESS::80} {
 	encode gzip
 
@@ -128,9 +146,11 @@
 		# Fingerprinted chunks may cache long; the federation manifest
 		# (remoteEntry.js, stable filename) must revalidate every load or
 		# plugin updates go stale at the CDN edge for the full TTL.
+		# See the plugin_cache snippet for why this is status-matched.
 		@manifest path *remoteEntry.js
-		header @manifest Cache-Control "no-cache"
-		header Cache-Control "public, max-age=900, immutable"
+		@chunk not path *remoteEntry.js
+		import plugin_cache @manifest "no-cache"
+		import plugin_cache @chunk "public, max-age=900, immutable"
 		file_server
 	}
 
@@ -145,7 +165,7 @@
 	#   ${PUBLIC_URL}/plugins-mcp/<plugin-id>/mcp.js
 	handle_path /plugins-mcp/* {
 		root * /var/www/plugins-mcp
-		header Cache-Control "public, max-age=900, immutable"
+		import plugin_cache * "public, max-age=900, immutable"
 		file_server
 	}
 

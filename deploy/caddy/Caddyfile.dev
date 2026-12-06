@@ -23,6 +23,16 @@
 #                      Vite HMR WebSocket proxied automatically)
 # =============================================================================
 
+# Plugin asset caching — same snippet as ../caddy/Caddyfile, see the comment
+# there: long Cache-Control only on 2xx/304, "no-store" on a 404 (SPA-12232).
+(plugin_cache) {
+	header {args[0]} Cache-Control "no-store"
+	header {args[0]} {
+		Cache-Control "{args[1]}"
+		match status 2xx 304
+	}
+}
+
 :80 {
 	encode gzip
 
@@ -60,13 +70,16 @@
 		@wasm path *.wasm
 		header @wasm Content-Type "application/wasm"
 
-		header Cache-Control "public, max-age=900, immutable"
+		@manifest path *remoteEntry.js
+		@chunk not path *remoteEntry.js
+		import plugin_cache @manifest "no-cache"
+		import plugin_cache @chunk "public, max-age=900, immutable"
 		file_server
 	}
 
 	handle_path /plugins-mcp/* {
 		root * /var/www/plugins-mcp
-		header Cache-Control "public, max-age=900, immutable"
+		import plugin_cache * "public, max-age=900, immutable"
 		file_server
 	}
 
