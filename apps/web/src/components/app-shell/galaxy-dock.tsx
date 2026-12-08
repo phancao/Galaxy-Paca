@@ -18,6 +18,11 @@
  *   no session either, the relay sends back "none" and the dock simply
  *   stays unmounted.
  *
+ * Since ADR-178 P3 (SPA-11799) the relayed token is the portal's NARROW
+ * dock token (aud AgentOps + notify, ≤ 60 minutes, dies with the session),
+ * so a long-lived tab refreshes it mid-page — only while the tab is hidden
+ * (@/lib/dock-token-watch).
+ *
  * The fragment payload is only accepted when this app initiated a relay
  * in the same browser session — a crafted external link carrying a token
  * fragment is ignored.
@@ -32,6 +37,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { authConfigQueryOptions } from "@/lib/auth-api";
+import { watchDockTokenInPage } from "@/lib/dock-token-watch";
 import { dockPortalOrigin, warnPortalOriginMissing } from "@/lib/portal-origin";
 
 const TOKEN_KEY = "auth_token";
@@ -184,11 +190,11 @@ export function GalaxyChatDock() {
 		if (!dockSrc) {
 			return;
 		}
+		const portal = dockPortalOrigin(dockSrc, config);
 		if (!hasUsableGalaxyToken()) {
 			// One bounce per browser session through the portal SSO relay;
 			// comes back to this exact URL with a #dock_sso fragment that
 			// consumeDockSsoRelayHash() (main.tsx) stores at boot.
-			const portal = dockPortalOrigin(dockSrc, config);
 			if (!portal) {
 				warnPortalOriginMissing("GalaxyChatDock");
 				return;
@@ -197,6 +203,12 @@ export function GalaxyChatDock() {
 			return;
 		}
 		loadDockScript(dockSrc);
+		if (!portal) {
+			return;
+		}
+		// ADR-178 P3: the relayed dock token lives ≤ 60 minutes — refresh it
+		// mid-page, only while the tab is hidden (see dock-token-watch).
+		return watchDockTokenInPage(() => relayThroughPortal(portal));
 	}, [dockSrc, config]);
 
 	if (!dockSrc) {
