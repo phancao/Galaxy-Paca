@@ -65,10 +65,10 @@
 	# plain-HTTP ":80" gateway behind a TLS-terminating tunnel still gets it
 	# end to end. No includeSubDomains, no preload. Security team roadmap
 	# (15/11/2026), each step held at least one old max-age before the next:
-	# 86400 → 604800 → 2592000 → 31536000. Step 2/4 = 604800 (SPA-11031).
+	# 86400 → 604800 → 2592000 → 31536000. Step 3/4 = 2592000 (SPA-11603).
 	# PACA_HSTS_MAX_AGE overrides the default.
 	header {
-		Strict-Transport-Security "max-age={$PACA_HSTS_MAX_AGE:604800}"
+		Strict-Transport-Security "max-age={$PACA_HSTS_MAX_AGE:2592000}"
 		X-Frame-Options "DENY"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
