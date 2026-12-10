@@ -48,6 +48,29 @@
 # On vanilla deployments nothing ever requests these paths (the SPA mounts
 # the dock only when the API advertises GALAXY_DOCK_SRC) and the default
 # upstream simply doesn't resolve, so the block is inert.
+# -- Security response headers ------------------------------------------------
+#
+# Imported by the site block AND by handle_errors, so error responses Caddy
+# generates itself carry the same set (SPA-12210).
+#
+# HSTS (SCR-VTX-606, SPA-8367): browsers only honour it over HTTPS, so a
+# plain-HTTP ":80" gateway behind a TLS-terminating tunnel still gets it end
+# to end. No includeSubDomains, no preload. Security team roadmap
+# (15/11/2026), each step held at least one old max-age before the next:
+# 86400 → 604800 → 2592000 → 31536000. Step 2/4 = 604800 (SPA-11031).
+# PACA_HSTS_MAX_AGE overrides the default.
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age={$PACA_HSTS_MAX_AGE:604800}"
+		X-Frame-Options "DENY"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		X-XSS-Protection "0"
+		-Server
+	}
+}
+
 (galaxy_dock_bridge) {
 	reverse_proxy {$GALAXY_GATEWAY_URL:http://vortex-gateway} {
 		flush_interval -1
@@ -61,20 +84,18 @@
 		output stdout
 	}
 
-	# HSTS (SCR-VTX-606, SPA-8367): browsers only honour it over HTTPS, so a
-	# plain-HTTP ":80" gateway behind a TLS-terminating tunnel still gets it
-	# end to end. No includeSubDomains, no preload. Security team roadmap
-	# (15/11/2026), each step held at least one old max-age before the next:
-	# 86400 → 604800 → 2592000 → 31536000. Step 2/4 = 604800 (SPA-11031).
-	# PACA_HSTS_MAX_AGE overrides the default.
-	header {
-		Strict-Transport-Security "max-age={$PACA_HSTS_MAX_AGE:604800}"
-		X-Frame-Options "DENY"
-		X-Content-Type-Options "nosniff"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		Permissions-Policy "camera=(), microphone=(), geolocation=()"
-		X-XSS-Protection "0"
-		-Server
+	# Security headers on every response — see the security_headers snippet.
+	import security_headers
+
+	# Errors raised inside Caddy itself (file_server 404 under /plugins/*,
+	# 502 when an upstream is down, 413 from request_body) skip the header
+	# set above: Caddy writes them on the bare response writer, so the
+	# deferred `header` never fires (SPA-12210, Bugbase 79687af7). Re-apply
+	# the same set here and answer with the original status and an empty
+	# body, as Caddy does without this block.
+	handle_errors {
+		import security_headers
+		respond "" {err.status_code}
 	}
 
 	# Reject oversized request bodies at the gateway before they reach
