@@ -1,0 +1,66 @@
+name: caddy-pr-ci
+
+# paca-edge gateway config (deploy/caddy). Until this lane existed, a PR that
+# only touched the Caddyfiles had no check at all, so no merge gate could
+# tell it was safe (SPA-12232, SPA-12210).
+#
+# For every Caddyfile: `caddy validate`, then every deploy/caddy/tests/*.sh
+# with that Caddyfile as its argument. Each script boots the file in the image
+# the stacks run and asserts headers with curl; add a script to add a check.
+
+on:
+  pull_request:
+    paths:
+      - "deploy/caddy/**"
+      - ".github/workflows/caddy-pr-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: caddy-pr-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  caddy:
+    name: Validate Caddyfiles and check response headers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CADDY_IMAGE: caddy:2-alpine
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Pull Caddy image
+        run: docker pull "$CADDY_IMAGE"
+
+      - name: caddy validate
+        run: |
+          set -euo pipefail
+          for f in deploy/caddy/Caddyfile deploy/caddy/Caddyfile.dev; do
+            docker run --rm -v "$PWD/$f:/etc/caddy/Caddyfile:ro" "$CADDY_IMAGE" \
+              caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+            echo "ok caddy validate $f"
+          done
+
+      - name: Header checks
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          scripts=(deploy/caddy/tests/*.sh)
+          if [ ${#scripts[@]} -eq 0 ]; then
+            echo "no header checks in deploy/caddy/tests"
+            exit 0
+          fi
+          for t in "${scripts[@]}"; do
+            for f in deploy/caddy/Caddyfile deploy/caddy/Caddyfile.dev; do
+              echo "::group::$t $f"
+              bash "$t" "$f"
+              echo "::endgroup::"
+            done
+          done
