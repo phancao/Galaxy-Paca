@@ -27,6 +27,26 @@ export interface Config {
 		origins: string[];
 	};
 	logLevel: string;
+	// revalidateIntervalMs is how often every open socket re-presents its token
+	// to the API and re-reads its permission for each project it has joined.
+	// It bounds how long a revoked user or a removed project member keeps
+	// receiving events (SCR-VTX-627).
+	revalidateIntervalMs: number;
+}
+
+const DEFAULT_REVALIDATE_INTERVAL_MS = 60_000;
+// Below this the re-check turns into load on the API rather than security.
+const MIN_REVALIDATE_INTERVAL_MS = 5_000;
+
+export function parseRevalidateInterval(raw: string | undefined): number {
+	if (!raw) return DEFAULT_REVALIDATE_INTERVAL_MS;
+	const n = Number(raw);
+	if (!Number.isFinite(n) || n <= 0) {
+		throw new Error(
+			`REALTIME_REVALIDATE_INTERVAL_MS must be a positive number of milliseconds, got "${raw}"`,
+		);
+	}
+	return Math.max(MIN_REVALIDATE_INTERVAL_MS, Math.floor(n));
 }
 
 function requireEnv(name: string): string {
@@ -52,6 +72,9 @@ export function loadConfig(): Config {
 				.filter(Boolean),
 		},
 		logLevel: process.env.LOG_LEVEL ?? "info",
+		revalidateIntervalMs: parseRevalidateInterval(
+			process.env.REALTIME_REVALIDATE_INTERVAL_MS,
+		),
 	};
 }
 

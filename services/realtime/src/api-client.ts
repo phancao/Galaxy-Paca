@@ -14,6 +14,20 @@ export interface AuthResult {
 	// and its rooms carry no prefix, so they keep working unchanged.
 	tenant: string;
 	globalPermissions: string[];
+	// expiresAt is the token's exp claim in epoch milliseconds, or null when
+	// the token carries none. The socket is cut when it passes.
+	expiresAt: number | null;
+}
+
+// ApiStatusError carries the HTTP status of a rejected API call so callers
+// can tell "the API said no" (401/403/404) apart from "the API is unreachable".
+export class ApiStatusError extends Error {
+	readonly status: number;
+	constructor(status: number, message: string) {
+		super(message);
+		this.name = "ApiStatusError";
+		this.status = status;
+	}
 }
 
 // All API responses are wrapped in a standard success envelope:
@@ -47,14 +61,17 @@ export async function verifyTokenWithAPI(
 	});
 
 	if (!res.ok) {
-		throw new Error(`API auth rejected token: HTTP ${res.status}`);
+		throw new ApiStatusError(
+			res.status,
+			`API auth rejected token: HTTP ${res.status}`,
+		);
 	}
 
 	const envelope = (await res.json()) as ApiEnvelope<GlobalPermissionsData>;
 
 	// Decode identity claims from the JWT payload (no signature check — the
 	// API call above is the verification).
-	const { sub, username, role, tenant } = decodePayload(token);
+	const { sub, username, role, tenant, exp } = decodePayload(token);
 
 	return {
 		userId: sub,
@@ -64,6 +81,7 @@ export async function verifyTokenWithAPI(
 		globalPermissions: Array.isArray(envelope.data?.permissions)
 			? envelope.data.permissions
 			: [],
+		expiresAt: exp === null ? null : exp * 1000,
 	};
 }
 
@@ -85,7 +103,10 @@ export async function fetchProjectPermissions(
 
 	if (res.status === 404) return null; // not a project member
 	if (!res.ok) {
-		throw new Error(`API project permissions failed: HTTP ${res.status}`);
+		throw new ApiStatusError(
+			res.status,
+			`API project permissions failed: HTTP ${res.status}`,
+		);
 	}
 
 	const envelope = (await res.json()) as ApiEnvelope<ProjectPermissionsData>;
@@ -101,6 +122,7 @@ interface JwtPayload {
 	username: string;
 	role: string;
 	tenant: string;
+	exp: number | null;
 }
 
 function decodePayload(token: string): JwtPayload {
@@ -130,5 +152,13 @@ function decodePayload(token: string): JwtPayload {
 	if (typeof role !== "string" || !role)
 		throw new Error("JWT payload missing role");
 
-	return { sub, username, role, tenant };
+	// exp is seconds since the epoch (RFC 7519). Anything else is treated as
+	// absent: the periodic re-check still catches the token once the API
+	// starts rejecting it.
+	const exp =
+		typeof payload.exp === "number" && Number.isFinite(payload.exp)
+			? payload.exp
+			: null;
+
+	return { sub, username, role, tenant, exp };
 }

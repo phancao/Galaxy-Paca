@@ -55,6 +55,30 @@ The service is reachable through the Caddy gateway at `http://localhost/ws/`.
 | `CORS_ORIGINS` | No       | `http://localhost:3000` | Comma-separated allowed origins.               |
 | `LOG_LEVEL`    | No       | `info`                | Pino log level (`trace`…`fatal`).                |
 | `NODE_ENV`     | No       | `development`         | `production` enables structured JSON logging.    |
+| `REALTIME_REVALIDATE_INTERVAL_MS` | No | `60000` | How often each open socket re-presents its token and re-reads its permission for every joined project (floor 5000). |
+
+## Session lifetime (SCR-VTX-627)
+
+The handshake and `join` checks are kept true for the life of the connection
+(`src/session-guard.ts`):
+
+- The socket is **disconnected when its token's `exp` passes**; a token that is
+  already expired is refused at the handshake.
+- Every `REALTIME_REVALIDATE_INTERVAL_MS` the socket re-presents its token and
+  re-reads its permission for each joined project. A 401/403 on the token
+  disconnects; a 403/404 on a project, or a namespace permission that is gone,
+  removes the socket from those rooms. An unreachable API keeps the socket
+  until the next check (the expiry timer still bounds it).
+- A repeated `join` also leaves rooms that are no longer permitted.
+- **Connection state recovery is off**: Socket.IO would restore the old rooms
+  and replay missed events before any middleware runs. Clients re-emit `join`
+  on every `connect`.
+
+A client cut by the server (`disconnect` reason `io server disconnect`, or a
+`connect_error` with `socket.active === false`) should refresh its session and
+call `socket.connect()` — `apps/web/src/lib/socket-client.ts` does this.
+
+Run the tests with `bun run test` (a real Socket.IO client against a fake API).
 
 ## Client-side connection
 
