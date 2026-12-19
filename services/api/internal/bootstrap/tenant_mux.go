@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+
+	"github.com/Paca-AI/api/internal/platform/database"
 )
 
 // tenantMux sends each request to the dependency graph of the tenant it
@@ -59,7 +61,25 @@ func (m *tenantMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	m.pick(r).handler.ServeHTTP(w, r)
+	app := m.pick(r)
+	app.handler.ServeHTTP(w, r.WithContext(database.WithTenant(r.Context(), requestTenant(r, app.code))))
+}
+
+// requestTenant is the tenant every statement of r runs as (SPA-14150, ADR-036
+// T3): the effective tenant of the credential r carries — act_as_tenant, else
+// tenant, the same claim that routed it — and only when r carries none, the
+// tenant of the graph serving it (public routes, the login itself).
+//
+// Reading the claim unverified is sound here for the same reason it is in
+// pick: it can only NARROW what r reaches. The graph still verifies the
+// token; and if that check were ever wrong, a credential of tenant A served
+// by tenant B's graph binds A, so B's database — every row stamped B under
+// FORCE RLS — returns no row and accepts no write.
+func requestTenant(r *http.Request, graphCode string) string {
+	if t := tenantFromRequest(r); t != "" {
+		return t
+	}
+	return database.TenantKey(graphCode)
 }
 
 // pick resolves the tenant graph for a request, falling back to the primary.

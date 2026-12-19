@@ -204,10 +204,17 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, log *slog.Logger) (*t
 	// would arrive as "too many connections" under load — never in a test,
 	// because a test never runs seven pools at once.
 	open, idle := poolBudget(len(cfg.Tenants))
+	// SPA-14150 (ADR-051): both pools bind app.tenant_id before every
+	// statement — to the tenant the request's credential names (tenant_mux),
+	// else to this tenant's own key. Every table is under FORCE RLS keyed on
+	// it, so a request of another tenant that reaches this database reads and
+	// writes nothing here.
+	tenantKey := database.TenantKey(tc.Code)
 	ownerDB, err := database.Open(database.Config{
 		DSN:          tc.DSN,
 		MaxOpenConns: open,
 		MaxIdleConns: idle,
+		Tenant:       tenantKey,
 	}, log)
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: %w", err)
@@ -216,8 +223,10 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, log *slog.Logger) (*t
 	// --- Schema migration ---------------------------------------------------
 	// All statements use CREATE TABLE IF NOT EXISTS / INSERT … ON CONFLICT so
 	// they are idempotent and safe to re-run on every startup. Always as the
-	// OWNER: the app role below cannot run DDL.
-	if err := database.RunMigrationsFS(ownerDB.DB, migrations.FS); err != nil {
+	// OWNER: the app role below cannot run DDL. Migration 000034 stamps an
+	// unmarked database with this tenant and REFUSES one marked for another
+	// (ADR-051 D2), so a DSN pointing at the wrong tenant stops the boot here.
+	if err := database.RunMigrationsFSForTenant(ownerDB.DB, migrations.FS, tc.Code); err != nil {
 		return nil, fmt.Errorf("bootstrap: auto-migrate: %w", err)
 	}
 	log.Info("schema migrations applied")
@@ -240,6 +249,7 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, log *slog.Logger) (*t
 			DSN:          appDSN,
 			MaxOpenConns: open,
 			MaxIdleConns: idle,
+			Tenant:       tenantKey,
 		}, log)
 		if err != nil {
 			return nil, fmt.Errorf("bootstrap: tenant %q: open as %s: %w", tc.Code, role, err)
