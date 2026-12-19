@@ -235,6 +235,11 @@ func TestAppRoleIsDMLOnlyOnRealPostgres(t *testing.T) {
 		t.Fatalf("migrations created only %d tables", len(tables))
 	}
 	for _, tb := range tables {
+		if tb == "__tenant" {
+			// ADR-051 marker: the owner's alone (SPA-14150).
+			mustDeny(t, app, `SELECT * FROM __tenant`)
+			continue
+		}
 		for _, q := range []string{
 			`SELECT count(*) FROM "` + tb + `"`,
 			`DELETE FROM "` + tb + `" WHERE false`,

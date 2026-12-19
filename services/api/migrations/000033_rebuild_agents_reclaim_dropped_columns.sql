@@ -30,7 +30,8 @@
 --   4. Check the row count matches and no dropped column is left; otherwise
 --      raise, which rolls everything back.
 --
--- Objects this file does not know how to carry over (triggers, RLS policies,
+-- RLS policies are carried over (SPA-14150 put tenant_isolation on every
+-- table). Objects this file does not know how to carry over (triggers,
 -- rules, views or other objects depending on agents, inheritance, identity or
 -- generated columns, sequences owned by agents, column-level grants) make it
 -- skip the rebuild with a NOTICE instead of losing them. None of them exist on
@@ -50,6 +51,7 @@ DECLARE
     own_cons     jsonb;  -- [{name, def}] on agents, in recreate order
     own_idx      jsonb;  -- [def] indexes not backing a constraint
     in_fks       jsonb;  -- [{tbl, name, def}] foreign keys of other tables -> agents
+    own_pol      jsonb;  -- [{name, permissive, cmd, roles, qual, chk}] RLS policies on agents
     r            record;
     blocker      text;
 BEGIN
@@ -66,7 +68,6 @@ BEGIN
     -- Things this rebuild would silently lose: skip instead.
     SELECT CASE
         WHEN EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = rel AND NOT tgisinternal) THEN 'triggers'
-        WHEN EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = rel) THEN 'RLS policies'
         WHEN EXISTS (SELECT 1 FROM pg_inherits WHERE inhrelid = rel OR inhparent = rel) THEN 'inheritance'
         WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = rel AND attnum > 0 AND NOT attisdropped
                        AND (attidentity <> '' OR attgenerated <> '' OR attacl IS NOT NULL)) THEN 'identity/generated columns or column grants'
@@ -109,6 +110,14 @@ BEGIN
       INTO in_fks
       FROM pg_constraint WHERE confrelid = rel AND conrelid <> rel AND contype = 'f';
 
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+               'name', policyname, 'permissive', permissive, 'cmd', cmd,
+               'roles', (SELECT string_agg(CASE WHEN x = 'public' THEN 'PUBLIC' ELSE quote_ident(x) END, ', ')
+                           FROM unnest(roles) AS x),
+               'qual', qual, 'chk', with_check) ORDER BY policyname), '[]')
+      INTO own_pol
+      FROM pg_policies WHERE schemaname = 'public' AND tablename = 'agents';
+
     SELECT count(*) INTO n_before FROM public.agents;
 
     CREATE TABLE public.agents__spa8852_rebuild
@@ -146,6 +155,13 @@ BEGIN
     IF rls_forced THEN
         ALTER TABLE public.agents FORCE ROW LEVEL SECURITY;
     END IF;
+    FOR r IN SELECT * FROM jsonb_to_recordset(own_pol)
+                 AS x(name text, permissive text, cmd text, roles text, qual text, chk text) LOOP
+        EXECUTE format('CREATE POLICY %I ON public.agents AS %s FOR %s TO %s%s%s',
+                       r.name, r.permissive, r.cmd, r.roles,
+                       CASE WHEN r.qual IS NOT NULL THEN ' USING (' || r.qual || ')' ELSE '' END,
+                       CASE WHEN r.chk IS NOT NULL THEN ' WITH CHECK (' || r.chk || ')' ELSE '' END);
+    END LOOP;
     IF tbl_comment IS NOT NULL THEN
         EXECUTE format('COMMENT ON TABLE public.agents IS %L', tbl_comment);
     END IF;

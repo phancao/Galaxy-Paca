@@ -3,6 +3,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -30,6 +31,11 @@ type Config struct {
 	MaxOpenConns int
 	// MaxIdleConns caps the idle half. Zero means the old default.
 	MaxIdleConns int
+	// Tenant, when set, makes every connection of the pool bind app.tenant_id
+	// before each statement (tenant.go): to the tenant the statement's context
+	// names, else to this one — the tenant whose database the DSN points at.
+	// Empty keeps a plain pgx pool with no binding.
+	Tenant string
 }
 
 // Default pool sizes, used when Config leaves them at zero.
@@ -40,7 +46,7 @@ const (
 
 // Open establishes a sqlx PostgreSQL connection using the settings in cfg.
 func Open(cfg Config, log *slog.Logger) (*sqlx.DB, error) {
-	db, err := sqlx.Open("pgx", cfg.DSN)
+	db, err := openPool(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("database: open: %w", err)
 	}
@@ -67,7 +73,7 @@ func Open(cfg Config, log *slog.Logger) (*sqlx.DB, error) {
 			return nil, fmt.Errorf("database: ping: %w (and could not create it: %v)", err, createErr)
 		}
 		log.Info("database created", "database", name)
-		db, err = sqlx.Open("pgx", cfg.DSN)
+		db, err = openPool(cfg)
 		if err != nil {
 			return nil, fmt.Errorf("database: reopen: %w", err)
 		}
@@ -79,6 +85,18 @@ func Open(cfg Config, log *slog.Logger) (*sqlx.DB, error) {
 
 	log.Info("database connected")
 	return db, nil
+}
+
+// openPool opens (without connecting) the pool cfg describes.
+func openPool(cfg Config) (*sqlx.DB, error) {
+	if cfg.Tenant == "" {
+		return sqlx.Open("pgx", cfg.DSN)
+	}
+	connector, err := newTenantConnector(cfg.DSN, cfg.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	return sqlx.NewDb(sql.OpenDB(connector), "pgx"), nil
 }
 
 func applyPoolLimits(db *sqlx.DB, cfg Config) {

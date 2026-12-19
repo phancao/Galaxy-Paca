@@ -115,3 +115,23 @@ def test_app_role_needs_a_password_and_a_plain_name(monkeypatch):
     _env(monkeypatch, DB_APP_ROLE="Paca;drop")
     with pytest.raises(ValueError):
         bridge_lib.tenant_connections()
+
+
+# SPA-14150: every Paca table is under FORCE RLS keyed on app.tenant_id, closed
+# when unset. A bridge binds the tenant whose database it opened, for the whole
+# session — the same key services/api stores (database.TenantKey).
+def test_session_binds_the_bridges_own_tenant():
+    assert bridge_lib.db_session_options("galaxy") == (
+        "-c default_transaction_read_only=on -c app.tenant_id=galaxy"
+    )
+    assert bridge_lib.db_session_options(" TMO ").endswith("-c app.tenant_id=tmo")
+    # The nameless tenant of a deployment without SSO.
+    assert bridge_lib.db_session_options("").endswith("-c app.tenant_id=_")
+
+
+def test_session_options_refuse_anything_but_a_tenant_code():
+    import pytest
+
+    for bad in ("a b", "x -c role=postgres", "t'", "a\\b"):
+        with pytest.raises(ValueError):
+            bridge_lib.db_session_options(bad)

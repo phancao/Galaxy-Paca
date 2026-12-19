@@ -18,6 +18,7 @@ import (
 	"github.com/Paca-AI/api/internal/apierr"
 	domainauth "github.com/Paca-AI/api/internal/domain/auth"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
+	"github.com/Paca-AI/api/internal/platform/database"
 	"github.com/Paca-AI/api/internal/platform/oidc"
 	"github.com/Paca-AI/api/internal/service/galaxyauth"
 	"github.com/Paca-AI/api/internal/transport/http/presenter"
@@ -233,6 +234,12 @@ func (h *OIDCHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 		target = peer
 	}
+	// SPA-14150: the router bound this request to whatever tenant its stale
+	// cookie named (or none). The login is finished in the tenant the
+	// VERIFIED id_token names, so that is the tenant its statements run as —
+	// otherwise a person switching workspace would be refused by the new
+	// workspace's row-level security on their way in.
+	r = r.WithContext(database.WithTenant(r.Context(), tenant))
 	target.completeLogin(w, r, claims, loginState)
 }
 

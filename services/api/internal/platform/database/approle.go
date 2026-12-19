@@ -288,6 +288,18 @@ func ProvisionAppRole(ctx context.Context, owner *sql.DB, ownerDSN, role string)
 			}
 		}
 	}
+	// The ADR-051 marker says which tenant this database is (SPA-14150). The
+	// app role fills tenant_id through paca_db_tenant() (SECURITY DEFINER)
+	// and has no business reading or rewriting the marker itself.
+	var marker bool
+	if err := owner.QueryRowContext(ctx, `SELECT to_regclass('public.__tenant') IS NOT NULL`).Scan(&marker); err != nil {
+		return err
+	}
+	if marker {
+		if err := exec(`REVOKE ALL ON TABLE public.__tenant FROM ` + rid); err != nil {
+			return err
+		}
+	}
 	// What the owner creates later — a migration's new table, a plugin
 	// installed at run time — is usable by the app role without a restart.
 	for _, q := range []string{
