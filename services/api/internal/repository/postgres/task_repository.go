@@ -569,7 +569,9 @@ func applyTaskSort(sort taskdom.TaskSort, b *queryBuilder) (fromClause, orderByC
 			p := b.placeholder()
 			b.args = append(b.args, sort.ViewID.String())
 			fromClause = "FROM tasks LEFT JOIN view_task_positions vtp ON vtp.task_id = tasks.id AND vtp.view_id = " + p
-			selectCols = "tasks.*, vtp.position AS vtp_position"
+			// Explicit columns, never tasks.*: a column the row struct does not
+			// map (tenant_id since SPA-14150) would fail the strict scan.
+			selectCols += ", vtp.position AS vtp_position"
 		}
 		orderByClause = "vtp.position ASC NULLS LAST, tasks.created_at ASC, tasks.id ASC"
 	case "importance":

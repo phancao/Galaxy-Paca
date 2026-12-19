@@ -12,9 +12,9 @@ package database_test
 import (
 	"context"
 	"database/sql"
+	"io"
 	"io/fs"
 	"log/slog"
-	"io"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -258,12 +258,12 @@ func TestDatabaseMarkedForAnotherTenantIsRefused(t *testing.T) {
 	if _, err := fresh.ExecContext(context.Background(), `SELECT 1`); err != nil {
 		t.Fatal(err)
 	}
-	tx, err := fresh.Begin()
+	tx, err := fresh.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := fs.ReadFile(migrations.FS, "000034_tenant_marker.sql")
-	_, err = tx.Exec(string(b))
+	_, err = tx.ExecContext(context.Background(), string(b))
 	_ = tx.Rollback()
 	if err == nil || !strings.Contains(err.Error(), "refusing to guess") {
 		t.Fatalf("unbound stamp: want a refusal, got %v", err)

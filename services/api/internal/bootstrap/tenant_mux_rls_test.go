@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"context"
 	"encoding/base64"
 	"io"
 	"log/slog"
@@ -64,7 +65,7 @@ func TestMuxBindsTheCredentialsTenantForTheDatabase(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got = [2]string{}
-			r := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+			r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/projects", nil)
 			c.prep(r)
 			m.ServeHTTP(httptest.NewRecorder(), r)
 			if got != [2]string{c.graph, c.bindsTen} {
@@ -78,7 +79,7 @@ func TestMuxBindsTheNamelessTenantKey(t *testing.T) {
 	var got [2]string
 	only := recordingApp("", &got)
 	m := newTenantMux(only, map[string]*tenantApp{"": only}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	m.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil))
+	m.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/projects", nil))
 	if got[1] != database.NamelessTenant {
 		t.Fatalf("nameless deployment bound %q, want %q", got[1], database.NamelessTenant)
 	}
