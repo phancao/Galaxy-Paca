@@ -46,6 +46,20 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # SCR-PACA-001 (SPA-14325): the lockfile must not ship a package with a
+      # published advisory (engine.io / socket.io-parser / ws DoS run before
+      # the io.use auth middleware). Non-zero exit = a vulnerable version.
+      - name: Scan lockfile for known vulnerabilities (osv-scanner)
+        env:
+          OSV_VERSION: v2.7.1
+          OSV_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/osv-scanner" \
+            "https://github.com/google/osv-scanner/releases/download/${OSV_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SHA256}  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/osv-scanner"
+          "$RUNNER_TEMP/osv-scanner" scan source --lockfile bun.lock
+
       - name: Run Biome lint
         run: bun run lint
 
