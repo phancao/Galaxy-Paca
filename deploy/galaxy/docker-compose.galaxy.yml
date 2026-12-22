@@ -14,7 +14,7 @@
 #   - NO host port bindings. The Caddy gateway joins the external
 #     galaxy_network under the alias `paca-gateway`; the Cloudflare tunnel
 #     (galaxy-cloudflared-tunnel, same network) routes
-#     https://tasks.skyplatform.net -> http://paca-gateway:80.
+#     https://tasks.test.siviet.ai -> http://paca-gateway:80.
 #   - TLS terminates at the Cloudflare edge; Caddy serves plain HTTP
 #     (SITE_ADDRESS=:80). COOKIE_SECURE stays true because browsers only
 #     ever see the HTTPS origin.
@@ -333,7 +333,7 @@ services:
   # ⚠️ SỰ CỐ 17/07: service upstream tên `gateway` sinh alias DNS NGẦM
   # `gateway` trên galaxy_network (Compose luôn thêm alias = tên service),
   # đụng alias `gateway` của vortex-gateway → tunnel round-robin đưa traffic
-  # portal (ai.skyplatform.net) sang Paca. Vô hiệu service này bằng profile
+  # portal (ai.test.siviet.ai) sang Paca. Vô hiệu service này bằng profile
   # và thay bằng `paca-edge` bên dưới (config copy đủ từ base + phần Galaxy).
   gateway:
     profiles: ["disabled-name-collides-with-vortex-gateway"]
