@@ -548,6 +548,28 @@ def tenant_connections() -> list[tuple[str, str, str]]:
 _APP_ROLE_KDF_LABEL = b"galaxy-db-app-role/v1/"
 
 
+def tenant_key(code: str) -> str:
+    """The value Paca stores in tenant_id for tenant `code` — the code itself,
+    or "_" for the single nameless tenant (services/api database.TenantKey)."""
+    code = (code or "").strip().lower()
+    return code or "_"
+
+
+def db_session_options(tenant: str) -> str:
+    """libpq `options` for a bridge's session (SPA-14150).
+
+    Every Paca table is under FORCE row-level security keyed on
+    app.tenant_id, closed when it is unset — so a bridge that did not bind it
+    would read no member, no project, no user, and silently stop notifying.
+    A bridge has no request token: it works for the one tenant whose database
+    it was opened on, so that is the tenant it binds, for the whole session.
+    """
+    key = tenant_key(tenant)
+    if not re.fullmatch(r"[a-z0-9_-]+", key):
+        raise ValueError(f"tenant {tenant!r} is not a plain tenant code")
+    return f"-c default_transaction_read_only=on -c app.tenant_id={key}"
+
+
 def app_role() -> str:
     role = os.getenv("DB_APP_ROLE", "").strip()
     if role and not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", role):
@@ -667,7 +689,7 @@ class Bridge:
             self._db = psycopg.connect(
                 self.database_url,
                 autocommit=True,
-                options="-c default_transaction_read_only=on",
+                options=db_session_options(self.tenant),
             )
         return self._db
 

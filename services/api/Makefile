@@ -2,6 +2,10 @@ BINARY   := api
 CMD_PATH := ./cmd/api
 MIGRATE  := ./migrations
 DB_DSN   ?= $(DATABASE_URL)
+# Tenant this database belongs to (SPA-14150, ADR-051 D2): 000034 stamps it on
+# an unmarked database and refuses a database marked for another. "_" is the
+# single nameless tenant of a deployment without SSO.
+TENANT   ?= _
 
 .PHONY: run build test lint migrate-up migrate-down tidy
 
@@ -24,7 +28,7 @@ migrate-up:
 	@echo "Running migrations against $$DATABASE_URL"
 	@for f in $(shell ls $(MIGRATE)/*.sql | sort); do \
 		echo "Applying $$f"; \
-		psql "$(DB_DSN)" -f $$f || exit 1; \
+		PGOPTIONS="-c app.tenant_id=$(TENANT)" psql "$(DB_DSN)" -v ON_ERROR_STOP=1 -f $$f || exit 1; \
 	done
 
 migrate-down:

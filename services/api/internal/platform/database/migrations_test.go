@@ -8,12 +8,27 @@ import (
 	"strings"
 	"testing"
 
-	_ "github.com/mattn/go-sqlite3"
+	sqlite3 "github.com/mattn/go-sqlite3"
 )
+
+// The runner binds app.tenant_id with Postgres' set_config before every file
+// (SPA-14150); give SQLite a stand-in that records what it was bound to.
+var lastBoundTenant string
+
+func init() {
+	sql.Register("sqlite3_set_config", &sqlite3.SQLiteDriver{
+		ConnectHook: func(c *sqlite3.SQLiteConn) error {
+			return c.RegisterFunc("set_config", func(name, value string, local bool) string {
+				lastBoundTenant = name + "=" + value
+				return value
+			}, false)
+		},
+	})
+}
 
 func openSQLite(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite3", ":memory:")
+	db, err := sql.Open("sqlite3_set_config", ":memory:")
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -42,6 +57,15 @@ func TestRunMigrations_Success(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("expected 1 seeded user, got %d", count)
+	}
+	if lastBoundTenant != TenantGUC+"="+NamelessTenant {
+		t.Fatalf("migrations ran with %q bound, want the nameless tenant", lastBoundTenant)
+	}
+	if err := RunMigrationsForTenant(db, dir, " KiemThu "); err == nil {
+		t.Fatal("re-running a plain CREATE TABLE should fail (and has bound the tenant first)")
+	}
+	if lastBoundTenant != TenantGUC+"=kiemthu" {
+		t.Fatalf("migrations ran with %q bound, want app.tenant_id=kiemthu", lastBoundTenant)
 	}
 }
 
