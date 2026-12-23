@@ -349,8 +349,8 @@ services:
       # galaxy_network (origin only — scheme://host[:port], no path).
       GALAXY_GATEWAY_URL: ${GALAXY_GATEWAY_URL:-http://vortex-gateway}
       # HSTS max-age in seconds (SPA-8367). Roadmap 86400 → 604800 → 2592000
-      # → 31536000; step 2/4 = 604800 (SPA-11031).
-      PACA_HSTS_MAX_AGE: ${PACA_HSTS_MAX_AGE:-604800}
+      # → 31536000; step 3/4 = 2592000 (SPA-11603).
+      PACA_HSTS_MAX_AGE: ${PACA_HSTS_MAX_AGE:-2592000}
     volumes:
       # Relative paths resolve against the FIRST compose file's dir (deploy/).
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
