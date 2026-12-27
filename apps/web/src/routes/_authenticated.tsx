@@ -91,7 +91,7 @@ function AuthenticatedLayout() {
 
 	return (
 		<PluginRegistryProvider>
-			<SidebarProvider className="h-svh">
+			<SidebarProvider className="h-[calc(100svh-var(--notice-height))] min-h-0">
 				<AppSidebar />
 				<SidebarInset className="min-w-0 overflow-hidden">
 					<header className="flex h-12 shrink-0 items-center gap-2 bg-background border-b border-border/40 px-4 sticky top-0 z-10">

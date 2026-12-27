@@ -25,6 +25,11 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
+	/* Maintenance banner of the platform (SPA-16690): dock.js keeps it on top of
+	   the window and sets --galaxy-notice-height while it is shown. */
+	--galaxy-notice-layout: offset;
+	--notice-height: var(--galaxy-notice-height, 0px);
+
 	/* ── High-Contrast Minimalism: light ─────────────────────────── */
 	--sea-ink: #111111;
 	--sea-ink-soft: #666666;
