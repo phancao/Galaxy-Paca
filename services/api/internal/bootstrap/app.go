@@ -573,7 +573,7 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, log *slog.Logger) (*t
 		log.Info("Galaxy trusted-issuer bearer auth enabled",
 			"issuer", cfg.Security.GalaxyTrustedIssuer,
 			"extra_issuer_claims", cfg.Security.GalaxyTrustedIssuerClaims,
-			"audience_enforced", cfg.Security.GalaxyBearerAudience != "",
+			"audience", cfg.Security.GalaxyBearerAudience,
 			"resource_scope_prefix", cfg.Security.GalaxyResourceScopePrefix,
 			"fleet_scope_prefix", cfg.Security.GalaxyFleetScopePrefix,
 			"legacy_scope_prefixes", cfg.Security.GalaxyLegacyScopePrefixes,
