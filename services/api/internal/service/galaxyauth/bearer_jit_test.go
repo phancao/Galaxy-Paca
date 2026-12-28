@@ -364,6 +364,7 @@ func TestBearerJITIncompleteConfigStaysOff(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	dir := activeMember()
 	auth := NewBearerAuthenticator(oidc.NewProvider(issuer), store, log).
+		WithResourceAudience(testAudience).
 		WithDelegatedJIT(DelegatedJIT{
 			Tenant:     "", // missing tenant: no gate to compare against
 			Delegators: []string{jitGateway},

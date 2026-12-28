@@ -84,6 +84,10 @@ services:
       # mint-service-token stamps iss=galaxy-nexus (logical name), not the
       # discovery URL. Signature trust anchor unchanged.
       GALAXY_TRUSTED_ISSUER_CLAIMS: ${GALAXY_TRUSTED_ISSUER_CLAIMS:-}
+      # aud every trusted-issuer bearer must carry. Empty → the API derives
+      # <GALAXY_PORTAL_ORIGIN>/paca-mcp, the resource the MCP gateway and
+      # AgentOps mint for; with neither, the API refuses to start (PACA-2).
+      GALAXY_BEARER_AUDIENCE: ${GALAXY_BEARER_AUDIENCE:-}
       # SPA-6550: a person reaching Paca through the MCP gateway before ever
       # opening the web app gets a USER account, after identity confirms
       # (GALAXY_IDENTITY_URL + GALAXY_INTERNAL_SERVICE_SECRET below) that they

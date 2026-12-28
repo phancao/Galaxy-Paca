@@ -342,11 +342,11 @@ type SecurityConfig struct {
 	AgentHeaderImpersonation bool
 
 	// GalaxyBearerAudience is the resource/audience identifier Paca enforces on
-	// trusted-issuer bearer tokens (PACA-C1). When set, a bearer token whose
-	// aud claim does not include this value is rejected — closing the
-	// confused-deputy hole where a token minted for another audience could be
-	// replayed against Paca. Empty leaves aud enforcement off (backward
-	// compatible). Configure via GALAXY_BEARER_AUDIENCE.
+	// trusted-issuer bearer tokens (PACA-C1): a bearer token whose aud claim
+	// does not include this value is rejected. Configure via
+	// GALAXY_BEARER_AUDIENCE; unset, it is derived as
+	// <GALAXY_PORTAL_ORIGIN>/paca-mcp. Mandatory with GALAXY_TRUSTED_ISSUER:
+	// when neither names an audience, Load fails (PACA-2).
 	GalaxyBearerAudience string
 
 	// VortexWebhookSecret authenticates identity-sync webhook deliveries

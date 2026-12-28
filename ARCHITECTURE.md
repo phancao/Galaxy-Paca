@@ -293,7 +293,8 @@ Redis refresh store (`auth_handler.go:78-163`, `config/load.go:30-41`).
   `users.oidc_sub`; `act_as_agent` is
   recorded for attribution only and grants nothing beyond the principal
   (`middleware/galaxy_bearer.go`, `service/galaxyauth/bearer.go:74-110`).
-  Hardening (PACA-C1): audience enforcement (`GALAXY_BEARER_AUDIENCE`) and
+  Hardening (PACA-C1): audience enforcement (`GALAXY_BEARER_AUDIENCE`, else
+  `<GALAXY_PORTAL_ORIGIN>/paca-mcp`; with neither the API refuses to start) and
   resource-scope enforcement (`GALAXY_RESOURCE_SCOPE_PREFIX`, default
   `mcp:paca:`) reject foreign-resource and read-only-token-on-write cases
   (`bearer.go:134-179`, wired `bootstrap/app.go:354-359`). Header impersonation

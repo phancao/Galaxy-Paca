@@ -61,8 +61,15 @@ func newFakeJWKSIssuer(t *testing.T) (string, *rsa.PrivateKey, string) {
 	return issuerURL, privKey, keyID
 }
 
+// testAudience is the resource identifier the bearer fixtures enforce;
+// signBearer stamps it on every token whose claims do not mention aud.
+const testAudience = "https://portal.example/paca-mcp"
+
 func signBearer(t *testing.T, issuer string, key *rsa.PrivateKey, kid string, claims jwt.MapClaims) string {
 	t.Helper()
+	if _, ok := claims["aud"]; !ok {
+		claims["aud"] = testAudience
+	}
 	if _, ok := claims["iss"]; !ok {
 		claims["iss"] = issuer
 	}
@@ -86,7 +93,7 @@ func newBearerFixture(t *testing.T) (*BearerAuthenticator, *memUserStore, func(c
 		oidc.NewProvider(issuer),
 		store,
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
-	)
+	).WithResourceAudience(testAudience)
 	return auth, store, func(claims jwt.MapClaims) string {
 		return signBearer(t, issuer, key, kid, claims)
 	}
@@ -217,7 +224,7 @@ func newBearerFixtureWithIssuerClaims(
 		oidc.NewProviderWithIssuerClaims(issuer, extraClaims),
 		store,
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
-	)
+	).WithResourceAudience(testAudience)
 	return auth, store, func(claims jwt.MapClaims) string {
 		return signBearer(t, issuer, key, kid, claims)
 	}

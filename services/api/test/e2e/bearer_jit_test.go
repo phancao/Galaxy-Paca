@@ -87,7 +87,9 @@ func TestE2E_BearerJIT_RealPostgres(t *testing.T) {
 	dir := &e2eDirectory{users: map[string]*vortexidentity.User{
 		person: {ID: person, Email: "jit.person@spaxe.test", Name: "JIT Person", Status: "active", Tenants: []string{"spaxe"}},
 	}}
+	const audience = "https://portal.example/paca-mcp"
 	auth := galaxyauthsvc.NewBearerAuthenticator(oidc.NewProvider(issuer), env.userRepo, log).
+		WithResourceAudience(audience).
 		WithDelegatedJIT(galaxyauthsvc.DelegatedJIT{
 			Tenant:      "spaxe",
 			Delegators:  []string{"galaxy-gateway"},
@@ -95,7 +97,7 @@ func TestE2E_BearerJIT_RealPostgres(t *testing.T) {
 			Provisioner: galaxyauthsvc.New(env.userRepo, env.roleRepo, false, userdom.RoleUser, log),
 			Deleted:     env.userRepo,
 		})
-	token := sign(jwt.MapClaims{"sub": person, "act": map[string]any{"sub": "galaxy-gateway"}, "tenant": "spaxe"})
+	token := sign(jwt.MapClaims{"sub": person, "aud": audience, "act": map[string]any{"sub": "galaxy-gateway"}, "tenant": "spaxe"})
 
 	t.Run("concurrent first calls converge on one USER account", func(t *testing.T) {
 		const n = 12
@@ -157,7 +159,7 @@ func TestE2E_BearerJIT_RealPostgres(t *testing.T) {
 			t.Fatalf("seed holder: %v", err)
 		}
 		_, _, err = auth.AuthenticateBearer(env.ctx,
-			sign(jwt.MapClaims{"sub": other, "act": map[string]any{"sub": "galaxy-gateway"}, "tenant": "spaxe"}),
+			sign(jwt.MapClaims{"sub": other, "aud": audience, "act": map[string]any{"sub": "galaxy-gateway"}, "tenant": "spaxe"}),
 			http.MethodGet)
 		if !errors.Is(err, galaxyauthsvc.ErrDelegatedEmailTaken) {
 			t.Fatalf("want ErrDelegatedEmailTaken, got %v", err)

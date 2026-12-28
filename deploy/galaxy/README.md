@@ -132,6 +132,11 @@ API verify qua JWKS của `GALAXY_TRUSTED_ISSUER` và cần
 `galaxy-nexus`, không phải URL — chỉ nới string-so-sánh claim `iss`, chữ ký
 vẫn kiểm đúng một bộ JWKS đó).
 
+API luôn kiểm `aud` bằng `GALAXY_BEARER_AUDIENCE` (trống thì suy ra
+`<GALAXY_PORTAL_ORIGIN>/paca-mcp`; không có cả hai thì API từ chối khởi động).
+**Trước khi hồi sinh ai-agent**, đổi `aud=paca-api` nó đang mint sang đúng giá
+trị này, nếu không mọi lời gọi của nó nhận 401.
+
 **Nguyên tắc principal — fail-closed, KHÔNG bot user:**
 
 - Agent chỉ viết được với đúng quyền của user kích hoạt (assign/mention/chat

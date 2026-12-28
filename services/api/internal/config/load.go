@@ -167,6 +167,15 @@ func Load() (*Config, error) {
 		}
 	}
 
+	// Trusted-issuer bearer auth never runs without an audience (PACA-2): a
+	// token identity minted for another resource must not open Paca.
+	trustedIssuer := strings.TrimRight(env("GALAXY_TRUSTED_ISSUER", ""), "/")
+	portal := portalOrigin(env("GALAXY_DOCK_SRC", ""), env("GALAXY_PORTAL_ORIGIN", ""))
+	audience := bearerAudience(env("GALAXY_BEARER_AUDIENCE", ""), portal)
+	if trustedIssuer != "" && audience == "" {
+		errs = append(errs, fmt.Errorf("config: GALAXY_BEARER_AUDIENCE must be set when GALAXY_TRUSTED_ISSUER is set (or set GALAXY_PORTAL_ORIGIN to an absolute http(s) URL to derive <origin>%s)", bearerAudiencePath))
+	}
+
 	// ADR-058, mở rộng: MỘT tiến trình phục vụ NHIỀU tenant.
 	//
 	// PACA_TENANTS liệt kê các tenant, tenant đầu tiên là tenant CHÍNH và
@@ -244,7 +253,7 @@ func Load() (*Config, error) {
 			// static service key for the AI agent without a DB lookup.
 			AgentAPIKey: env("AGENT_API_KEY", ""),
 			// GALAXY_TRUSTED_ISSUER enables Vortex RS256 bearer auth (ADR-038).
-			GalaxyTrustedIssuer: strings.TrimRight(env("GALAXY_TRUSTED_ISSUER", ""), "/"),
+			GalaxyTrustedIssuer: trustedIssuer,
 			// Extra iss claim values accepted for tokens signed by the trusted
 			// issuer's JWKS (identity's mint-service-token stamps
 			// iss="galaxy-nexus", not the discovery URL).
@@ -253,11 +262,11 @@ func Load() (*Config, error) {
 			// (ADR-038 kill-switch; identity from signed tokens, not headers).
 			AgentHeaderImpersonation: strings.EqualFold(env("AGENT_HEADER_IMPERSONATION", "disabled"), "enabled"),
 			// Bearer-token audience/scope enforcement (PACA-C1). Audience is
-			// off unless configured; the resource-scope prefix defaults to
-			// "mcp:paca:" so foreign-resource tokens that carry scopes are
-			// rejected out of the box (tokens without a scope claim are
-			// unaffected).
-			GalaxyBearerAudience:      strings.TrimSpace(env("GALAXY_BEARER_AUDIENCE", "")),
+			// mandatory with a trusted issuer (checked above); the
+			// resource-scope prefix defaults to "mcp:paca:" so
+			// foreign-resource tokens that carry scopes are rejected out of
+			// the box (tokens without a scope claim are unaffected).
+			GalaxyBearerAudience:      audience,
 			GalaxyResourceScopePrefix: strings.TrimSpace(env("GALAXY_RESOURCE_SCOPE_PREFIX", "mcp:paca:")),
 			GalaxyFleetScopePrefix:    strings.TrimSpace(env("GALAXY_FLEET_SCOPE_PREFIX", "mcp:galaxy:")),
 			GalaxyLegacyScopePrefixes: splitCommaList(env("GALAXY_LEGACY_SCOPE_PREFIXES", "mcp:pm:")),
@@ -302,7 +311,7 @@ func Load() (*Config, error) {
 		AIAgentURL:        env("AI_AGENT_URL", "http://ai-agent:8080"),
 		// Galaxy chat dock (ADR-038 P3.2) — empty keeps the dock disabled.
 		GalaxyDockSrc: env("GALAXY_DOCK_SRC", ""),
-		PortalOrigin:  portalOrigin(env("GALAXY_DOCK_SRC", ""), env("GALAXY_PORTAL_ORIGIN", "")),
+		PortalOrigin:  portal,
 		// Galaxy platform AI for one-shot write-with-ai (ADR-038). Empty
 		// IdentityURL/ServiceSecret disables the feature (returns 503).
 		GalaxyAI: func() GalaxyAIConfig {
@@ -491,6 +500,24 @@ func portalOrigin(dockSrc, explicit string) string {
 		return u.Scheme + "://" + u.Host
 	}
 	return ""
+}
+
+// bearerAudiencePath is Paca's resource path in the Vortex gateway registry.
+// The MCP gateway and AgentOps both mint tokens for <portal origin> + this.
+const bearerAudiencePath = "/paca-mcp"
+
+// bearerAudience returns the aud value enforced on trusted-issuer bearers: the
+// explicit one, else the estate's own Paca resource derived from its portal
+// origin. It returns "" when neither names an audience.
+func bearerAudience(explicit, portal string) string {
+	if v := strings.TrimSpace(explicit); v != "" {
+		return v
+	}
+	u, err := url.Parse(portal)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
+	return portal + bearerAudiencePath
 }
 
 // env returns the environment variable value or a fallback default.

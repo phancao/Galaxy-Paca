@@ -103,10 +103,9 @@ type BearerAuthenticator struct {
 	// jit, when non-nil, enables delegated JIT account creation (SPA-6550).
 	jit *DelegatedJIT
 
-	// audience, when non-empty, is enforced as the token's aud claim (PACA-C1):
-	// a token minted for a different resource is rejected, closing the
-	// confused-deputy hole where a bearer token issued for another audience
-	// could be replayed against Paca.
+	// audience is enforced as the token's aud claim (PACA-C1): a token minted
+	// for a different resource is rejected. It is mandatory — while empty,
+	// every token is refused (PACA-2).
 	audience string
 
 	// resourceScopePrefix, when non-empty, enables scope enforcement (PACA-C1).
@@ -154,8 +153,8 @@ func NewBearerAuthenticator(verifier TokenVerifier, users BearerUserStore, log *
 }
 
 // WithResourceAudience configures the aud value enforced on every bearer token
-// (PACA-C1). Empty leaves audience enforcement off. Returns the receiver for
-// fluent wiring.
+// (PACA-C1). Mandatory: without it AuthenticateBearer refuses every token.
+// Returns the receiver for fluent wiring.
 func (a *BearerAuthenticator) WithResourceAudience(aud string) *BearerAuthenticator {
 	a.audience = strings.TrimSpace(aud)
 	return a
@@ -239,6 +238,12 @@ func (a *BearerAuthenticator) grantsPaca(s string) bool {
 // the token carries scopes at all). Pass an empty string for method-agnostic
 // callers, which are then treated as reads.
 func (a *BearerAuthenticator) AuthenticateBearer(ctx context.Context, rawToken, method string) (*userdom.User, string, error) {
+	// VerifyToken skips the aud check when given no audience, so an
+	// unconfigured authenticator must stop here. config.Load already refuses
+	// to start in that state; this keeps any other wiring fail-closed.
+	if a.audience == "" {
+		return nil, "", errors.New("galaxyauth: no bearer audience configured")
+	}
 	claims, err := a.verifier.VerifyToken(ctx, rawToken, a.audience)
 	if err != nil {
 		return nil, "", err
