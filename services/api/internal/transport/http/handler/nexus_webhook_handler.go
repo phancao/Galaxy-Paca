@@ -32,40 +32,69 @@ const (
 	// few hundred bytes, so 1 MiB is generous.
 	nexusMaxBodyBytes = 1 << 20
 	// nexusReplayTTL is the ADR-040 §audit-#1 replay window: an event `_id`
-	// already applied within this window is dropped as a duplicate.
+	// applied within this window is dropped as a duplicate.
 	nexusReplayTTL = 10 * time.Minute
 )
 
-// replayCache is a small in-process TTL set of applied event ids (ADR-040
-// audit #1 replay guard). Best-effort per-instance; a missed dedup across a
-// restart is healed by the periodic reconcile. Fail-open — an empty id is never
-// treated as a replay so a pre-nonce sender keeps working.
-type replayCache struct {
-	mu   sync.Mutex
-	seen map[string]time.Time
+// claimState is what replayGuard.claim answers for an event id.
+type claimState int
+
+const (
+	claimNew     claimState = iota // the caller applies the event
+	claimPending                   // another request is applying it right now
+	claimDone                      // it was applied within nexusReplayTTL
+)
+
+// replayGuard remembers event ids (ADR-040 audit #1). An id counts as handled
+// only AFTER its event was applied (SPA-18269): claim marks it as being
+// applied, finish turns that into "done" or gives the id back when applying
+// failed, so identity's outbox retry of the same id is applied. Same three
+// states as Galaxy-RAGFlow's api/apps/nexus_rbac/replay_guard.py.
+//
+// In-process: an id forgotten by a restart is only applied again, which changes
+// nothing. An empty id is always claimNew, so a pre-nonce sender keeps working.
+type replayGuard struct {
+	mu       sync.Mutex
+	applying map[string]struct{}
+	done     map[string]time.Time
 }
 
-func newReplayCache() *replayCache { return &replayCache{seen: make(map[string]time.Time)} }
+func newReplayGuard() *replayGuard {
+	return &replayGuard{applying: make(map[string]struct{}), done: make(map[string]time.Time)}
+}
 
-// seenRecently records id and reports whether it was already present within the
-// TTL. Prunes expired ids on access.
-func (rc *replayCache) seenRecently(id string) bool {
+func (g *replayGuard) claim(id string) claimState {
 	if id == "" {
-		return false
+		return claimNew
 	}
-	rc.mu.Lock()
-	defer rc.mu.Unlock()
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	now := time.Now()
-	for k, exp := range rc.seen {
+	for k, exp := range g.done {
 		if now.After(exp) {
-			delete(rc.seen, k)
+			delete(g.done, k)
 		}
 	}
-	if _, ok := rc.seen[id]; ok {
-		return true
+	if _, ok := g.done[id]; ok {
+		return claimDone
 	}
-	rc.seen[id] = now.Add(nexusReplayTTL)
-	return false
+	if _, ok := g.applying[id]; ok {
+		return claimPending
+	}
+	g.applying[id] = struct{}{}
+	return claimNew
+}
+
+func (g *replayGuard) finish(id string, applied bool) {
+	if id == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.applying, id)
+	if applied {
+		g.done[id] = time.Now().Add(nexusReplayTTL)
+	}
 }
 
 // UserChangeApplier applies a verified user.changed event to the local user
@@ -81,14 +110,14 @@ type NexusWebhookHandler struct {
 	secret []byte
 	sync   UserChangeApplier
 	log    *slog.Logger
-	replay *replayCache
+	replay *replayGuard
 }
 
 // NewNexusWebhookHandler returns a NexusWebhookHandler.  secret is the shared
 // webhook secret (VORTEX_WEBHOOK_SECRET, fallback NEXUS_WEBHOOK_SECRET); the
 // caller must not construct the handler with an empty secret.
 func NewNexusWebhookHandler(secret []byte, sync UserChangeApplier, log *slog.Logger) *NexusWebhookHandler {
-	return &NexusWebhookHandler{secret: secret, sync: sync, log: log, replay: newReplayCache()}
+	return &NexusWebhookHandler{secret: secret, sync: sync, log: log, replay: newReplayGuard()}
 }
 
 // Handle handles POST /v1/nexus/webhook (ADR-040 §3.3): it verifies the HMAC
@@ -118,22 +147,30 @@ func (h *NexusWebhookHandler) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// ADR-040 replay guard: silently ack a duplicate event id (fail-open if absent).
-	if h.replay.seenRecently(event.ID) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]string{"deduped": event.ID})
+	if event.Type != "user.changed" {
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"ignored": event.Type})
 		return
 	}
 
-	switch event.Type {
-	case "user.changed":
-		h.handleUserChanged(w, r, body)
-	default:
-		httpx.WriteJSON(w, http.StatusOK, map[string]string{"ignored": event.Type})
+	switch h.replay.claim(event.ID) {
+	case claimDone:
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"deduped": event.ID})
+		return
+	case claimPending:
+		// The first delivery may still fail, so this one must not be answered
+		// 200: 503 makes identity's outbox send the event again later.
+		httpx.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "event is still being applied"})
+		return
+	case claimNew:
 	}
+	applied := false
+	defer func() { h.replay.finish(event.ID, applied) }() // also on a panic
+	applied = h.handleUserChanged(w, r, body)
 }
 
-// handleUserChanged applies the deprovision/restore signal (ADR-040 §3.2).
-func (h *NexusWebhookHandler) handleUserChanged(w http.ResponseWriter, r *http.Request, body []byte) {
+// handleUserChanged applies the deprovision/restore signal (ADR-040 §3.2),
+// writes the answer and reports whether the event was applied.
+func (h *NexusWebhookHandler) handleUserChanged(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	var evt struct {
 		UserID  string `json:"user_id"`
 		Email   string `json:"email"`
@@ -142,7 +179,7 @@ func (h *NexusWebhookHandler) handleUserChanged(w http.ResponseWriter, r *http.R
 	}
 	if err := json.Unmarshal(body, &evt); err != nil || evt.UserID == "" {
 		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, "malformed user.changed payload"))
-		return
+		return false
 	}
 
 	outcome, err := h.sync.ApplyUserChanged(r.Context(), nexussync.UserChanged{
@@ -152,11 +189,11 @@ func (h *NexusWebhookHandler) handleUserChanged(w http.ResponseWriter, r *http.R
 		Deleted: evt.Deleted,
 	})
 	if err != nil {
-		// A genuine apply failure must surface as 5xx so identity logs the
-		// missed delivery; the periodic reconcile is the durability backstop.
+		// Always 5xx, never a status mapped from a wrapped domain error: 5xx
+		// is what makes identity's outbox retry without giving up.
 		h.log.Error("nexus webhook: user.changed apply failed", "error", err, "vortex_user_id", evt.UserID)
-		presenter.Error(w, r, err)
-		return
+		presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "user.changed apply failed"))
+		return false
 	}
 
 	switch outcome {
@@ -165,6 +202,7 @@ func (h *NexusWebhookHandler) handleUserChanged(w http.ResponseWriter, r *http.R
 	default:
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"applied": string(outcome)})
 	}
+	return true
 }
 
 // verifySignature checks the ADR-040 delivery signature: hex HMAC-SHA256 with

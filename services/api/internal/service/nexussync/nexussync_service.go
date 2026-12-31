@@ -159,12 +159,17 @@ func (s *Service) restore(ctx context.Context, evt UserChanged) (Outcome, error)
 	// Reactivation is the dangerous direction (ADR-040 audit #3): confirm identity
 	// itself still reports this subject active before clearing deleted_at, so a
 	// forged/stale user.changed{status:active} can't resurrect a user an admin
-	// disabled. Fail-safe: any error / non-active status leaves the user
-	// deprovisioned (the reconcile backstop heals a genuine reactivation).
-	active, cerr := s.confirmActive(ctx, evt.UserID)
-	if cerr != nil || !active {
-		s.log.Info("nexussync: restore declined — reactivation unconfirmed by identity",
-			"user_id", u.ID, "vortex_user_id", evt.UserID, "confirm_error", cerr)
+	// disabled. Both outcomes leave the user deprovisioned, but only identity
+	// saying "not active" settles the event: when identity could not be asked,
+	// the error goes back so the event is sent again (SPA-18269). The
+	// directory sync in Galaxy-Authz creates and deactivates, it never restores.
+	active, err := s.confirmActive(ctx, evt.UserID)
+	if err != nil {
+		return "", fmt.Errorf("nexussync: confirm reactivation of user %s: %w", u.ID, err)
+	}
+	if !active {
+		s.log.Info("nexussync: restore declined — identity does not report the user active",
+			"user_id", u.ID, "vortex_user_id", evt.UserID)
 		return OutcomeNoChange, nil
 	}
 	if err := s.users.Restore(ctx, u.ID); err != nil {
@@ -197,12 +202,13 @@ func (s *Service) resolve(ctx context.Context, evt UserChanged) (*userdom.User, 
 // #3): it asks the Vortex identity service whether userID is still active via
 // GET /internal/users?ids=<id> authenticated with X-Service-Secret, through the
 // shared vortexidentity client (same GALAXY_* identity env Paca already reads
-// for its AI proxy, with the platform-standard fallbacks). Fail-safe: a
-// missing secret, transport error, non-200, or unknown id all return
-// (false, err|nil) — never true unless identity explicitly confirms "active".
+// for its AI proxy, with the platform-standard fallbacks). Never true unless
+// identity explicitly confirms "active". An id identity does not know is an
+// answer (false, nil); a missing secret, transport error or non-200 is not one
+// and returns the error.
 func confirmVortexUserActive(ctx context.Context, userID string) (bool, error) {
 	u, err := vortexidentity.FromEnv().LookupUser(ctx, userID)
-	if errors.Is(err, vortexidentity.ErrUnknownUser) || errors.Is(err, vortexidentity.ErrNotConfigured) {
+	if errors.Is(err, vortexidentity.ErrUnknownUser) {
 		return false, nil
 	}
 	if err != nil {
