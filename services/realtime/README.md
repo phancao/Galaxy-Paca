@@ -57,6 +57,17 @@ The service is reachable through the Caddy gateway at `http://localhost/ws/`.
 | `NODE_ENV`     | No       | `development`         | `production` enables structured JSON logging.    |
 | `REALTIME_REVALIDATE_INTERVAL_MS` | No | `60000` | How often each open socket re-presents its token and re-reads its permission for every joined project (floor 5000). |
 
+## Tenant and user of a socket (SPA-18220)
+
+- Both come from the API's answer to the token check, never from the token.
+- A handshake with an auth-payload token and a cookie of two different tenants
+  is refused (`conflicting tenants`).
+- A tenant missing from this service's `PACA_TENANTS` is refused
+  (`tenant not served`): no event feed is subscribed for it. Keep the list the
+  same as the API's.
+- The API must be at least as new as this service. Until it is, handshakes are
+  refused and the web client retries.
+
 ## Session lifetime (SCR-VTX-627)
 
 The handshake and `join` checks are kept true for the life of the connection
