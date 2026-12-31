@@ -343,9 +343,34 @@ never touching `is_service=true` accounts (`deploy/galaxy/README.md:44-64`).
 **Amended 07/09/2026 — one process, one database per tenant.** `PACA_TENANTS`
 lists the tenants a single API serves; each gets its own Postgres database,
 Valkey logical database and bucket, and the primary keeps the bare
-`DATABASE_URL`/`REDIS_URL`/`STORAGE_BUCKET` it already runs on. Requests route
-by the `tenant` claim, and every tenant graph re-verifies it, so a session
-cannot cross workspaces. See ADR-038 T7.
+`DATABASE_URL`/`REDIS_URL`/`STORAGE_BUCKET` it already runs on. See ADR-038 T7.
+
+**Which tenant a request belongs to (SPA-18220).** The tenant and the user come
+from the same credential, picked in one place (`platform/credential`): platform
+RS256 bearer, else session cookie, else session bearer, else API key. The
+multiplexer checks its signature before choosing a tenant graph
+(`bootstrap/tenant_resolver.go`), and that graph's own middleware verifies it
+again and refuses any other tenant's credential, existing account or not.
+
+| The request carries | Answer |
+|---|---|
+| credentials naming two different tenants | 401 `AUTH_TENANT_MISMATCH` |
+| a verified token naming no tenant | 401 `AUTH_TENANT_REQUIRED` |
+| a tenant not in `PACA_TENANTS` | 401 `AUTH_TENANT_NOT_SERVED`, never the primary |
+| a token that does not verify | 401 `AUTH_TOKEN_INVALID`; it chooses no tenant |
+| an API key `paca_<tenant>_…` | served by that tenant, whose database must know the key |
+| an API key `paca_…` from before tenants | served by the primary, the only database holding it |
+| nothing (public routes) | served by the primary |
+
+`/auth/login`, `/auth/config`, `/auth/oidc/*`, `/nexus/webhook` and `/healthz`
+ignore any session the browser still holds and run in the primary; the SSO
+callback then finishes in the tenant the verified id_token names. So
+username/password login is always the primary's. `/auth/refresh` belongs to the
+tenant of the refresh cookie. WebSocket: `services/realtime` takes the user and
+the tenant from the API's answer, never from the token. A deployment without
+SSO has one nameless tenant whose sessions carry no claim; trusted-issuer
+bearer auth needs a named one, or the API refuses to start. The database layer
+(`app.tenant_id` + FORCE RLS) stands behind all of this unchanged.
 
 Instance-per-tenant is still supported (`GATEWAY_NETWORK_ALIAS` →
 `paca-<tenant>-gateway`, `deploy/galaxy/tenant-template/`) for a tenant that

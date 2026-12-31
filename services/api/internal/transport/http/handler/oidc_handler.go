@@ -18,6 +18,7 @@ import (
 	"github.com/Paca-AI/api/internal/apierr"
 	domainauth "github.com/Paca-AI/api/internal/domain/auth"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
+	"github.com/Paca-AI/api/internal/platform/credential"
 	"github.com/Paca-AI/api/internal/platform/database"
 	"github.com/Paca-AI/api/internal/platform/oidc"
 	"github.com/Paca-AI/api/internal/service/galaxyauth"
@@ -212,7 +213,7 @@ func (h *OIDCHandler) Callback(w http.ResponseWriter, r *http.Request) {
 
 	// ADR-058 Đợt 4: the token names the tenant the person CHOSE at the
 	// portal. A session naming none cannot be placed in any workspace.
-	tenant := effectiveTenant(claims)
+	tenant := credential.EffectiveTenant(claims)
 	if tenant == "" {
 		presenter.Error(w, r, apierr.New(apierr.CodeUnauthenticated, "TENANT_REQUIRED: the Vortex session names no tenant"))
 		return
@@ -234,8 +235,8 @@ func (h *OIDCHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 		target = peer
 	}
-	// SPA-14150: the router bound this request to whatever tenant its stale
-	// cookie named (or none). The login is finished in the tenant the
+	// SPA-14150: the router bound this request to the primary tenant — a login
+	// takes nothing from the cookies the browser holds. The login is finished in the tenant the
 	// VERIFIED id_token names, so that is the tenant its statements run as —
 	// otherwise a person switching workspace would be refused by the new
 	// workspace's row-level security on their way in.
@@ -462,17 +463,4 @@ func (h *OIDCHandler) clearStateCookie(w http.ResponseWriter) {
 func stringClaim(claims map[string]any, key string) string {
 	v, _ := claims[key].(string)
 	return v
-}
-
-// effectiveTenant mirrors galaxy_auth.effective_tenant: `act_as_tenant`, else
-// `tenant`, trimmed and lower-cased. Whitespace counts as absent, and the home
-// tenant (`primary_org_id`) is never read — that fallback is what ADR-058
-// removes.
-func effectiveTenant(claims map[string]any) string {
-	for _, key := range []string{"act_as_tenant", "tenant"} {
-		if v := strings.ToLower(strings.TrimSpace(stringClaim(claims, key))); v != "" {
-			return v
-		}
-	}
-	return ""
 }

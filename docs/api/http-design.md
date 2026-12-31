@@ -335,7 +335,8 @@ Function:
 
 - return the authenticated caller's effective global permissions;
 - merge legacy compatibility permissions from the user's stored role with permissions granted by assigned global roles;
-- return a deduplicated permission list.
+- return a deduplicated permission list;
+- name the caller and the tenant the API authenticated them in — `services/realtime` relies on this instead of reading the token. `username` and `role` are empty for API keys.
 
 Success response:
 
@@ -346,7 +347,11 @@ Success response:
     "permissions": [
       "users.read",
       "global_roles.read"
-    ]
+    ],
+    "user_id": "…",
+    "username": "alice",
+    "role": "USER",
+    "tenant": "galaxy"
   },
   "request_id": "..."
 }
@@ -1653,6 +1658,9 @@ The schema and HTTP contract are consistent. Before adding the next slice (proje
 | `AUTH_MISSING_TOKEN` | 401 | Request has no access token. |
 | `AUTH_TOKEN_INVALID` | 401 | Token is malformed, expired, or of the wrong kind. |
 | `AUTH_UNAUTHENTICATED` | 401 | Generic unauthenticated access. |
+| `AUTH_TENANT_MISMATCH` | 401 | The request carries credentials of two different tenants. |
+| `AUTH_TENANT_REQUIRED` | 401 | The token is valid but names no tenant. |
+| `AUTH_TENANT_NOT_SERVED` | 401 | This deployment does not serve the credential's tenant. |
 | `AUTH_PASSWORD_CHANGE_REQUIRED` | 403 | User must call `PATCH /users/me/password` before accessing this resource. |
 | `USER_NOT_FOUND` | 404 | User with the given ID does not exist. |
 | `USER_USERNAME_TAKEN` | 409 | Username already in use. |

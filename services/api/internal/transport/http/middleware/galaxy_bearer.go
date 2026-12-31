@@ -12,17 +12,15 @@ package middleware
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/Paca-AI/api/internal/apierr"
 	domainauth "github.com/Paca-AI/api/internal/domain/auth"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
+	"github.com/Paca-AI/api/internal/platform/credential"
 	"github.com/Paca-AI/api/internal/transport/http/presenter"
 )
 
@@ -48,16 +46,19 @@ type GalaxyBearerAuthenticator interface {
 // bearer token is not RS256, pass through untouched.  A presented RS256 token
 // that fails verification or maps to no local user is rejected with 401 —
 // fail closed, no fallback to other credential sources.
-func GalaxyBearer(auth GalaxyBearerAuthenticator, log *slog.Logger) func(http.Handler) http.Handler {
+//
+// tenant is the tenant this router serves: auth admits only tokens acting in
+// it, and the resulting claims carry it.
+func GalaxyBearer(auth GalaxyBearerAuthenticator, tenant string, log *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			rawToken := bearerTokenFrom(r)
-			if auth == nil || rawToken == "" || !hasJWTAlg(rawToken, "RS256") {
+			presented := credential.Presented(r, auth != nil)
+			if len(presented) == 0 || presented[0].Kind != credential.Platform {
 				next.ServeHTTP(w, r)
 				return
 			}
 
-			user, agentName, err := auth.AuthenticateBearer(r.Context(), rawToken, r.Method)
+			user, agentName, err := auth.AuthenticateBearer(r.Context(), presented[0].Raw, r.Method)
 			if err != nil {
 				log.Warn("galaxy bearer: token rejected", "error", err, "path", r.URL.Path, "method", r.Method)
 				presenter.Error(w, r, apierr.New(apierr.CodeTokenInvalid, "platform bearer token rejected: invalid token, unknown principal, or insufficient scope"))
@@ -71,6 +72,7 @@ func GalaxyBearer(auth GalaxyBearerAuthenticator, log *slog.Logger) func(http.Ha
 				Username:         user.Username,
 				Role:             user.Role,
 				Kind:             "access",
+				Tenant:           tenant,
 			}
 
 			ctx := context.WithValue(r.Context(), claimsContextKey{}, claims)
@@ -98,38 +100,4 @@ func IsGalaxyBearerAuth(r *http.Request) bool {
 func GalaxyAgentNameFromRequest(r *http.Request) (string, bool) {
 	v, ok := r.Context().Value(galaxyAgentNameContextKey{}).(string)
 	return v, ok && v != ""
-}
-
-// bearerTokenFrom extracts the token from an Authorization: Bearer header.
-func bearerTokenFrom(r *http.Request) string {
-	header := r.Header.Get("Authorization")
-	if header == "" {
-		return ""
-	}
-	scheme, token, ok := strings.Cut(header, " ")
-	if !ok || !strings.EqualFold(scheme, "bearer") {
-		return ""
-	}
-	return strings.TrimSpace(token)
-}
-
-// hasJWTAlg peeks at the (unverified) JOSE header to check the alg value so
-// this middleware only intercepts tokens it is responsible for.  Actual
-// algorithm enforcement happens again inside signature verification.
-func hasJWTAlg(rawToken, alg string) bool {
-	headerSeg, _, ok := strings.Cut(rawToken, ".")
-	if !ok {
-		return false
-	}
-	headerJSON, err := base64.RawURLEncoding.DecodeString(headerSeg)
-	if err != nil {
-		return false
-	}
-	var header struct {
-		Alg string `json:"alg"`
-	}
-	if err := json.Unmarshal(headerJSON, &header); err != nil {
-		return false
-	}
-	return header.Alg == alg
 }

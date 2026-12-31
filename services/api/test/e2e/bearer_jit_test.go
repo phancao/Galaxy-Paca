@@ -89,6 +89,7 @@ func TestE2E_BearerJIT_RealPostgres(t *testing.T) {
 	}}
 	const audience = "https://portal.example/paca-mcp"
 	auth := galaxyauthsvc.NewBearerAuthenticator(oidc.NewProvider(issuer), env.userRepo, log).
+		WithTenant("spaxe").
 		WithResourceAudience(audience).
 		WithDelegatedJIT(galaxyauthsvc.DelegatedJIT{
 			Tenant:      "spaxe",

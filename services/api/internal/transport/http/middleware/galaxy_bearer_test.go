@@ -59,7 +59,7 @@ func TestGalaxyBearer_ResolvesRS256TokenToUser(t *testing.T) {
 	}
 
 	r := chi.NewRouter()
-	r.Use(GalaxyBearer(stub, discardLogger()))
+	r.Use(GalaxyBearer(stub, "galaxy", discardLogger()))
 	r.With(Authn(newTestTokenManager())).Get("/protected", func(w http.ResponseWriter, req *http.Request) {
 		claims := ClaimsFrom(req)
 		if claims == nil || claims.Subject != userID.String() {
@@ -104,7 +104,7 @@ func TestGalaxyBearer_RejectsUnresolvableToken(t *testing.T) {
 	stub := &stubGalaxyBearerAuth{err: errors.New("no local user for asserted identity")}
 
 	r := chi.NewRouter()
-	r.Use(GalaxyBearer(stub, discardLogger()))
+	r.Use(GalaxyBearer(stub, "galaxy", discardLogger()))
 	r.With(Authn(newTestTokenManager())).Get("/protected", okHandler)
 
 	token := signTestRS256(t, jwt.MapClaims{"sub": "unknown", "exp": time.Now().Add(time.Hour).Unix()})
@@ -128,7 +128,7 @@ func TestGalaxyBearer_IgnoresHS256Tokens(t *testing.T) {
 	}
 
 	r := chi.NewRouter()
-	r.Use(GalaxyBearer(stub, discardLogger()))
+	r.Use(GalaxyBearer(stub, "galaxy", discardLogger()))
 	r.With(Authn(tm)).Get("/protected", okHandler)
 
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/protected", nil)
@@ -148,7 +148,7 @@ func TestRequireJWTAuth_BlocksGalaxyBearer(t *testing.T) {
 	stub := &stubGalaxyBearerAuth{user: &userdom.User{ID: uuid.New(), Username: "cao", Role: "USER"}}
 
 	r := chi.NewRouter()
-	r.Use(GalaxyBearer(stub, discardLogger()))
+	r.Use(GalaxyBearer(stub, "galaxy", discardLogger()))
 	r.With(Authn(newTestTokenManager()), RequireJWTAuth()).Get("/sensitive", okHandler)
 
 	token := signTestRS256(t, jwt.MapClaims{"sub": "vortex-sub", "exp": time.Now().Add(time.Hour).Unix()})

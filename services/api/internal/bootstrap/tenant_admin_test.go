@@ -12,7 +12,7 @@ import (
 const testSecret = "platform-internal-secret"
 
 func newTestMux(h *tenantAdminHandler) *tenantMux {
-	m := newTenantMux(&tenantApp{code: "galaxy"}, map[string]*tenantApp{}, slog.Default())
+	m := newTenantMux(&tenantApp{code: "galaxy"}, map[string]*tenantApp{}, tenantResolver{}, slog.Default())
 	m.internal = h
 	return m
 }

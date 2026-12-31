@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -14,6 +13,7 @@ import (
 	"github.com/Paca-AI/api/internal/apierr"
 	apikeydom "github.com/Paca-AI/api/internal/domain/apikey"
 	domainauth "github.com/Paca-AI/api/internal/domain/auth"
+	"github.com/Paca-AI/api/internal/platform/credential"
 	jwttoken "github.com/Paca-AI/api/internal/platform/token"
 	"github.com/Paca-AI/api/internal/transport/http/presenter"
 )
@@ -127,35 +127,11 @@ func applyAuthn(w http.ResponseWriter, r *http.Request, tm *jwttoken.Manager, ap
 		return r, true
 	}
 
-	tokenStr := ""
-	isAPIKey := false
-
-	if cookie, err := r.Cookie("access_token"); err == nil && cookie.Value != "" {
-		tokenStr = cookie.Value
-	}
-	if tokenStr == "" {
-		header := r.Header.Get("Authorization")
-		if header != "" {
-			parts := strings.SplitN(header, " ", 2)
-			if len(parts) == 2 {
-				switch strings.ToLower(parts[0]) {
-				case "bearer":
-					tokenStr = parts[1]
-				case "apikey":
-					tokenStr = parts[1]
-					isAPIKey = true
-				}
-			}
-		}
-	}
-	if tokenStr == "" {
-		if v := r.Header.Get("X-API-Key"); v != "" {
-			tokenStr = v
-			isAPIKey = true
-		}
-	}
-
-	if tokenStr == "" {
+	// The same list, in the same order, that picked this request's tenant.
+	// Platform bearer tokens never get this far: GalaxyBearer has either
+	// authenticated the request (above) or refused it.
+	presented := credential.Presented(r, false)
+	if len(presented) == 0 {
 		if optional {
 			return r, true
 		}
@@ -163,7 +139,8 @@ func applyAuthn(w http.ResponseWriter, r *http.Request, tm *jwttoken.Manager, ap
 		return r, false
 	}
 
-	if isAPIKey {
+	tokenStr := presented[0].Raw
+	if presented[0].Kind == credential.APIKey {
 		if optional {
 			if apiKeyAuthenticator != nil {
 				key, err := apiKeyAuthenticator.Authenticate(r.Context(), tokenStr)
@@ -173,7 +150,7 @@ func applyAuthn(w http.ResponseWriter, r *http.Request, tm *jwttoken.Manager, ap
 						presenter.Error(w, r, impErr)
 						return r, false
 					}
-					r = setAPIKeyAuthContext(r, key.UserID, agentID)
+					r = setAPIKeyAuthContext(r, tm.Tenant(), key.UserID, agentID)
 				}
 			}
 			return r, true
@@ -201,7 +178,7 @@ func applyAuthn(w http.ResponseWriter, r *http.Request, tm *jwttoken.Manager, ap
 			return r, false
 		}
 
-		r = setAPIKeyAuthContext(r, key.UserID, agentID)
+		r = setAPIKeyAuthContext(r, tm.Tenant(), key.UserID, agentID)
 		return r, true
 	}
 
@@ -253,12 +230,13 @@ func resolveAgentImpersonation(r *http.Request, apiKeyAuthenticator APIKeyAuthen
 	return parsedID, nil
 }
 
-func setAPIKeyAuthContext(r *http.Request, userID uuid.UUID, agentID uuid.UUID) *http.Request {
+func setAPIKeyAuthContext(r *http.Request, tenant string, userID uuid.UUID, agentID uuid.UUID) *http.Request {
 	syntheticClaims := &domainauth.Claims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject: userID.String(),
 		},
-		Kind: "access",
+		Kind:   "access",
+		Tenant: tenant,
 	}
 	if agentID != uuid.Nil {
 		agentIDStr := agentID.String()

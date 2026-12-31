@@ -389,7 +389,12 @@ func httpStatusForCode(code apierr.Code) int {
 	case apierr.CodeInvalidCredentials,
 		apierr.CodeMissingToken,
 		apierr.CodeTokenInvalid,
-		apierr.CodeUnauthenticated:
+		apierr.CodeUnauthenticated,
+		// 401 rather than 403 for the tenant refusals: a different credential
+		// is what fixes them, and it is what sends a browser back to the login.
+		apierr.CodeTenantRequired,
+		apierr.CodeTenantMismatch,
+		apierr.CodeTenantNotServed:
 		return http.StatusUnauthorized
 	case apierr.CodeUserNotFound:
 		return http.StatusNotFound

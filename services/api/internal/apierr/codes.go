@@ -16,6 +16,14 @@ const (
 	CodeTokenInvalid Code = "AUTH_TOKEN_INVALID"
 	// CodeUnauthenticated represents an unauthenticated request.
 	CodeUnauthenticated Code = "AUTH_UNAUTHENTICATED"
+	// CodeTenantRequired represents a verified token that names no tenant.
+	CodeTenantRequired Code = "AUTH_TENANT_REQUIRED"
+	// CodeTenantMismatch represents a request whose credentials name two
+	// different tenants, or a token of another tenant than the one serving it.
+	CodeTenantMismatch Code = "AUTH_TENANT_MISMATCH"
+	// CodeTenantNotServed represents a credential of a tenant this deployment
+	// does not serve.
+	CodeTenantNotServed Code = "AUTH_TENANT_NOT_SERVED"
 
 	// CodeUserNotFound represents a user that was not found.
 	CodeUserNotFound Code = "USER_NOT_FOUND"

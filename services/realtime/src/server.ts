@@ -7,11 +7,14 @@
 //   1. socket.handshake.auth.token  — preferred for programmatic clients.
 //   2. Cookie header "access_token" — automatically sent by browsers that
 //      already have an active API session.
+// A handshake whose two tokens name two different tenants is refused.
 //
 // The token is NOT verified locally.  Instead the middleware calls
 // GET /api/v1/users/me/global-permissions on services/api.  A successful 200
-// response proves the token is valid and provides the caller's global
-// permissions.  On any non-200 response the connection is refused.
+// response proves the token is valid and says who the caller is, in which
+// tenant, with which global permissions — the socket's user and tenant come
+// from that answer, never from the token.  On any non-200 response, or for a
+// tenant this service has no event feed for, the connection is refused.
 //
 // Session data (userId, username, role, globalPermissions, projectPermissions)
 // is stored in Valkey for auditing and recovery purposes.
@@ -58,7 +61,7 @@ import {
 	fetchProjectPermissions,
 	verifyTokenWithAPI,
 } from "./api-client.ts";
-import { extractTokenFromCookieHeader } from "./auth.ts";
+import { handshakeToken } from "./auth.ts";
 import type { Config } from "./config.ts";
 import {
 	type EventNamespace,
@@ -119,21 +122,20 @@ export function createSocketServer(
 		// No connectionStateRecovery — see "After the handshake" above.
 	});
 
+	const servedTenants = new Set(config.valkey.tenants.map((t) => t.tenant));
+
 	// ── Auth middleware ────────────────────────────────────────────────────────
 
 	io.use(async (socket, next) => {
-		// 1. Prefer explicit token in handshake auth payload.
-		//    Runtime-validate that it's a non-empty string — clients could send
-		//    a non-string value which would produce a malformed Authorization header.
-		const rawAuthToken = socket.handshake.auth?.token;
-		let token: string | undefined =
-			typeof rawAuthToken === "string" && rawAuthToken
-				? rawAuthToken
-				: undefined;
-
-		// 2. Fall back to the HttpOnly cookie sent by browsers.
-		if (!token) {
-			token = extractTokenFromCookieHeader(socket.handshake.headers.cookie);
+		let token: string | undefined;
+		try {
+			token = handshakeToken(
+				socket.handshake.auth?.token,
+				socket.handshake.headers.cookie,
+			);
+		} catch (err) {
+			logger.warn({ socketId: socket.id, err }, "socket auth refused");
+			return next(new Error("conflicting tenants"));
 		}
 
 		if (!token) {
@@ -146,6 +148,16 @@ export function createSocketServer(
 				// The API and this process disagree about the clock; ours wins
 				// because ours is the one that would have to cut the socket.
 				throw new Error("token already expired");
+			}
+			if (!servedTenants.has(authResult.tenant)) {
+				// The API serves this tenant and we do not: PACA_TENANTS differs
+				// between the two. Say so rather than hold a socket that would
+				// never receive an event.
+				logger.error(
+					{ socketId: socket.id, tenant: authResult.tenant },
+					"socket auth refused: no event feed for this tenant",
+				);
+				return next(new Error("tenant not served"));
 			}
 
 			// Persist the session in Valkey for auditing and recovery purposes.

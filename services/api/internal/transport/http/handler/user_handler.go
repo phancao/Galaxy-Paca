@@ -115,7 +115,16 @@ func (h *UserHandler) GetMyGlobalPermissions(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	presenter.OK(w, r, map[string]any{"permissions": permissions})
+	// Who the API authenticated, and in which tenant — so a service that
+	// delegates authentication here (realtime) never has to read either from
+	// the token itself (SPA-18220).
+	presenter.OK(w, r, map[string]any{
+		"permissions": permissions,
+		"user_id":     claims.Subject,
+		"username":    claims.Username,
+		"role":        claims.Role,
+		"tenant":      claims.Tenant,
+	})
 }
 
 // --- Admin user management routes ------------------------------------------

@@ -82,7 +82,7 @@ func usersMux(t *testing.T, secret string, svcs map[string]*memUserService) *ten
 		byCode[code] = &tenantApp{code: code, userService: svc}
 	}
 	h := newTenantAdminHandler(byCode, secret, slog.Default())
-	m := newTenantMux(&tenantApp{code: "galaxy"}, byCode, slog.Default())
+	m := newTenantMux(&tenantApp{code: "galaxy"}, byCode, tenantResolver{}, slog.Default())
 	m.internal = h
 	m.internalUsers = &tenantUsersHandler{h: h}
 	return m

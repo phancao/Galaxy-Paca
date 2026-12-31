@@ -8,9 +8,10 @@ import type { AddressInfo } from "node:net";
 import type Redis from "ioredis";
 import pino from "pino";
 import { io as connectClient, type Socket } from "socket.io-client";
+import { decodeUnverified } from "./auth.ts";
 import type { Config } from "./config.ts";
 import { parseRevalidateInterval } from "./config.ts";
-import { projectRoomName } from "./permissions.ts";
+import { projectRoomName, userNotificationRoom } from "./permissions.ts";
 import { createSocketServer, type SocketServer } from "./server.ts";
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
@@ -19,10 +20,19 @@ const PROJECT = "11111111-1111-4111-8111-111111111111";
 
 type ProjectAnswer = { status: number; perms?: Record<string, boolean> };
 
+// Who the API says a token is. Defaults to what the token itself claims.
+type Identity = Partial<{
+	user_id: string;
+	username: string;
+	role: string;
+	tenant: string;
+}>;
+
 interface FakeApi {
 	url: string;
 	// HTTP status /users/me/global-permissions answers for a token.
 	tokenStatus: Map<string, number>;
+	identity: Map<string, Identity>;
 	// Answer of /projects/:id/members/me/permissions, keyed "token|projectId".
 	project: Map<string, ProjectAnswer>;
 	stop(): void;
@@ -30,6 +40,7 @@ interface FakeApi {
 
 function startFakeApi(): FakeApi {
 	const tokenStatus = new Map<string, number>();
+	const identity = new Map<string, Identity>();
 	const project = new Map<string, ProjectAnswer>();
 	const json = (status: number, data: unknown) =>
 		new Response(JSON.stringify({ success: status < 300, data }), {
@@ -46,7 +57,14 @@ function startFakeApi(): FakeApi {
 			const path = new URL(req.url).pathname;
 			if (path === "/api/v1/users/me/global-permissions") {
 				const status = tokenStatus.get(token) ?? 401;
-				return json(status, { permissions: [] });
+				const claims = decodeUnverified(token);
+				const who = identity.get(token) ?? {
+					user_id: claims?.sub,
+					username: claims?.username,
+					role: claims?.role,
+					tenant: claims?.tenant,
+				};
+				return json(status, { permissions: [], ...who });
 			}
 			const m = path.match(
 				/^\/api\/v1\/projects\/([^/]+)\/members\/me\/permissions$/,
@@ -61,6 +79,7 @@ function startFakeApi(): FakeApi {
 	return {
 		url: `http://127.0.0.1:${server.port}`,
 		tokenStatus,
+		identity,
 		project,
 		stop: () => server.stop(true),
 	};
@@ -75,7 +94,11 @@ function b64url(obj: unknown): string {
 let tokenSeq = 0;
 // makeToken returns an unsigned JWT-shaped string. The realtime service never
 // checks the signature (the API does), so the fake API decides validity.
-function makeToken(tenant: string, expInSeconds?: number): string {
+function makeToken(
+	tenant: string,
+	expInSeconds?: number,
+	extra: Record<string, unknown> = {},
+): string {
 	tokenSeq++;
 	const payload: Record<string, unknown> = {
 		sub: `user-${tokenSeq}`,
@@ -83,6 +106,7 @@ function makeToken(tenant: string, expInSeconds?: number): string {
 		role: "member",
 		tenant,
 		jti: `t${tokenSeq}`,
+		...extra,
 	};
 	if (expInSeconds !== undefined) {
 		payload.exp = Math.floor(Date.now() / 1000) + expInSeconds;
@@ -135,7 +159,10 @@ async function start(revalidateIntervalMs: number): Promise<Harness> {
 	const config: Config = {
 		port: 0,
 		apiUrl: api.url,
-		valkey: { url: "redis://unused", tenants: [] },
+		valkey: {
+			url: "redis://unused",
+			tenants: ["a", "b"].map((tenant) => ({ tenant, url: "redis://unused" })),
+		},
 		cors: { origins: [] },
 		logLevel: "silent",
 		revalidateIntervalMs,
@@ -164,11 +191,14 @@ afterEach(async () => {
 // connect opens a client and resolves once the server accepted it.
 async function connect(
 	h: Harness,
-	token: string,
-	opts: { reconnection?: boolean } = {},
+	token: string | undefined,
+	opts: { reconnection?: boolean; cookie?: string } = {},
 ): Promise<{ client: Socket; events: unknown[]; disconnects: string[] }> {
 	const client = connectClient(`http://127.0.0.1:${h.port}`, {
-		auth: { token },
+		auth: token === undefined ? {} : { token },
+		extraHeaders: opts.cookie
+			? { cookie: `access_token=${opts.cookie}` }
+			: undefined,
 		transports: ["websocket"],
 		reconnection: opts.reconnection ?? false,
 		reconnectionDelay: 50,
@@ -418,6 +448,97 @@ describe("realtime session lifetime (SCR-VTX-627)", () => {
 		expect(client.id).not.toBe(firstId);
 		expect(tags(events)).toEqual(["before"]);
 		expect(serverSocketOf(h, client).rooms.has(tasksRoom("a"))).toBe(false);
+	});
+});
+
+// SPA-18220: the user and the tenant of a socket come from one verified source.
+describe("tenant and user of a socket", () => {
+	const allow = (h: Harness, token: string) => {
+		h.api.tokenStatus.set(token, 200);
+		h.api.project.set(`${token}|${PROJECT}`, {
+			status: 200,
+			perms: { "tasks.read": true },
+		});
+	};
+
+	test("a token of the right tenant connects, by auth payload or by cookie", async () => {
+		const h = await start(60_000);
+		const token = makeToken("b", 600);
+		allow(h, token);
+		for (const { client } of [
+			await connect(h, token),
+			await connect(h, undefined, { cookie: token }),
+			await connect(h, token, { cookie: token }),
+		]) {
+			await join(h, client, tasksRoom("b"));
+			expect(serverSocketOf(h, client).data.tenant).toBe("b");
+		}
+	});
+
+	test("the API's answer decides, whatever else the token says", async () => {
+		const h = await start(60_000);
+		// A platform token: its own sub and home tenant are not who it acts for.
+		const token = makeToken("a", 600, { act_as_tenant: "b" });
+		allow(h, token);
+		h.api.identity.set(token, {
+			user_id: "local-user",
+			username: "person",
+			role: "USER",
+			tenant: "b",
+		});
+		const { client } = await connect(h, token);
+		await join(h, client, tasksRoom("b"));
+
+		const { rooms, data } = serverSocketOf(h, client);
+		expect(data.userId).toBe("local-user");
+		expect(data.tenant).toBe("b");
+		expect(rooms.has(userNotificationRoom("b", "local-user"))).toBe(true);
+		expect(rooms.has(tasksRoom("a"))).toBe(false);
+	});
+
+	test("two tokens of two tenants are refused", async () => {
+		const h = await start(60_000);
+		const a = makeToken("a", 600);
+		const b = makeToken("b", 600);
+		allow(h, a);
+		allow(h, b);
+		await expect(connect(h, a, { cookie: b })).rejects.toThrow(
+			"conflicting tenants",
+		);
+	});
+
+	test("an API answer without a user or a tenant is refused", async () => {
+		const h = await start(60_000);
+		for (const who of [{}, { user_id: "u" }, { tenant: "a" }]) {
+			const token = makeToken("a", 600);
+			allow(h, token);
+			h.api.identity.set(token, who);
+			await expect(connect(h, token)).rejects.toThrow(
+				"invalid or expired token",
+			);
+		}
+	});
+
+	test("a tenant without an event feed is refused", async () => {
+		const h = await start(60_000);
+		const token = makeToken("zeta", 600);
+		allow(h, token);
+		await expect(connect(h, token)).rejects.toThrow("tenant not served");
+	});
+
+	test("the socket is cut when its token turns into another user or tenant", async () => {
+		const h = await start(100);
+		for (const change of [{ tenant: "b" }, { user_id: "someone-else" }]) {
+			const token = makeToken("a", 600);
+			allow(h, token);
+			const who = { user_id: "u", username: "u", role: "USER", tenant: "a" };
+			h.api.identity.set(token, who);
+			const { disconnects } = await connect(h, token);
+
+			h.api.identity.set(token, { ...who, ...change });
+			await waitFor(() => disconnects.length > 0, 2000, "identity change");
+			expect(disconnects).toEqual(["io server disconnect"]);
+		}
 	});
 });
 

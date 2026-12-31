@@ -374,11 +374,28 @@ func TestGetMyGlobalPermissions_Success(t *testing.T) {
 	}
 	r := chi.NewRouter()
 	claims := testClaims(id.String(), "me", "USER")
+	claims.Tenant = "kiemthu"
 	r.With(injectClaims(claims)).Get("/users/me/global-permissions", handler.NewUserHandler(svc).GetMyGlobalPermissions)
 
 	w := do(t, r, http.MethodGet, "/users/me/global-permissions", nil)
 	if w.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// realtime takes the caller and the tenant from here, not from the token.
+	var body struct {
+		Data struct {
+			UserID   string `json:"user_id"`
+			Username string `json:"username"`
+			Role     string `json:"role"`
+			Tenant   string `json:"tenant"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if d := body.Data; d.UserID != id.String() || d.Username != "me" || d.Role != "USER" || d.Tenant != "kiemthu" {
+		t.Errorf("identity of the caller = %+v", d)
 	}
 }
 

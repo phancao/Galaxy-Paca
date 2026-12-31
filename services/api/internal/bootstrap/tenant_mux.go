@@ -1,33 +1,31 @@
 package bootstrap
 
 import (
-	"encoding/base64"
-	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/Paca-AI/api/internal/apierr"
 	"github.com/Paca-AI/api/internal/platform/database"
+	"github.com/Paca-AI/api/internal/transport/http/presenter"
 )
 
 // tenantMux sends each request to the dependency graph of the tenant it
 // belongs to.
 //
-// It reads the tenant from the request WITHOUT verifying anything, and that
-// is safe for one reason worth being explicit about: routing is not a
-// decision about access. Whichever graph a request lands in then authenticates
-// it from scratch, and that graph refuses any token not minted for its own
-// tenant (jwttoken.Manager.Verify). Pointing a request at the wrong tenant
-// therefore buys nothing but a 401 — the same 401 it would get by asking
-// directly.
+// The tenant comes from the credential the request authenticates with, after
+// its signature has been checked (tenantResolver). Whichever graph the request
+// lands in then authenticates it again from scratch and refuses any credential
+// of another tenant, so the two checks do not lean on each other.
 //
-// Reading the claim unverified here, instead of verifying twice, keeps the
-// signing key out of the multiplexer and leaves exactly one place in the
-// process that decides whether a caller is who they say: the tenant's own
-// middleware.
+// A request that cannot be placed is answered here, with a code that says why:
+// credentials of two tenants, a verified token naming no tenant, or a tenant
+// this deployment does not serve. None of them falls back to the primary.
 type tenantMux struct {
 	primary *tenantApp
 	byCode  map[string]*tenantApp
+	tenants tenantResolver
 	log     *slog.Logger
 	// internal serves the platform bootstrap route. It is the one handler that
 	// may act on a tenant the request was not routed to, because it names its
@@ -41,8 +39,8 @@ type tenantMux struct {
 	internalUsers *tenantUsersHandler
 }
 
-func newTenantMux(primary *tenantApp, byCode map[string]*tenantApp, log *slog.Logger) *tenantMux {
-	return &tenantMux{primary: primary, byCode: byCode, log: log}
+func newTenantMux(primary *tenantApp, byCode map[string]*tenantApp, tenants tenantResolver, log *slog.Logger) *tenantMux {
+	return &tenantMux{primary: primary, byCode: byCode, tenants: tenants, log: log}
 }
 
 func (m *tenantMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -61,133 +59,46 @@ func (m *tenantMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	app := m.pick(r)
-	app.handler.ServeHTTP(w, r.WithContext(database.WithTenant(r.Context(), requestTenant(r, app.code))))
-}
-
-// requestTenant is the tenant every statement of r runs as (SPA-14150, ADR-036
-// T3): the effective tenant of the credential r carries — act_as_tenant, else
-// tenant, the same claim that routed it — and only when r carries none, the
-// tenant of the graph serving it (public routes, the login itself).
-//
-// Reading the claim unverified is sound here for the same reason it is in
-// pick: it can only NARROW what r reaches. The graph still verifies the
-// token; and if that check were ever wrong, a credential of tenant A served
-// by tenant B's graph binds A, so B's database — every row stamped B under
-// FORCE RLS — returns no row and accepts no write.
-func requestTenant(r *http.Request, graphCode string) string {
-	if t := tenantFromRequest(r); t != "" {
-		return t
-	}
-	return database.TenantKey(graphCode)
-}
-
-// pick resolves the tenant graph for a request, falling back to the primary.
-//
-// The fallback is not a guess about identity — an unattributable request is
-// either public (health, the login redirect) or about to be refused. What it
-// must never be is a request served by a tenant it did not name, and it
-// cannot be: a named tenant that this deployment serves always wins here, and
-// a token naming a tenant we do NOT serve is refused by the primary's own
-// verification rather than quietly answered.
-func (m *tenantMux) pick(r *http.Request) *tenantApp {
-	code := tenantFromRequest(r)
-	if code == "" {
-		return m.primary
-	}
-	if app, ok := m.byCode[code]; ok {
-		return app
-	}
-	// A tenant we do not serve. The OIDC callback is the one place that can
-	// say something useful about it (a page explaining which workspace this
-	// deployment serves), and that handler lives on the primary.
-	return m.primary
-}
-
-// tenantFromRequest reads the tenant a request claims to belong to, from
-// whichever credential it carries. Returns "" when the request names none.
-func tenantFromRequest(r *http.Request) string {
-	// Paca's own session: the cookie the browser sends on every call.
-	if c, err := r.Cookie("access_token"); err == nil && c.Value != "" {
-		if t := tenantFromJWT(c.Value); t != "" {
-			return t
-		}
-	}
-
-	header := r.Header.Get("Authorization")
-	if header != "" {
-		parts := strings.SplitN(header, " ", 2)
-		if len(parts) == 2 {
-			switch strings.ToLower(parts[0]) {
-			case "bearer":
-				// Two token shapes share this header. Paca's own HS256
-				// session carries `tenant`; a Vortex RS256 token (ADR-038)
-				// carries the tenant the person CHOSE at the portal, under
-				// act_as_tenant or tenant. Both are read the same way.
-				if t := tenantFromJWT(parts[1]); t != "" {
-					return t
-				}
-			case "apikey":
-				if t := tenantFromAPIKey(parts[1]); t != "" {
-					return t
-				}
-			}
-		}
-	}
-	if v := r.Header.Get("X-API-Key"); v != "" {
-		if t := tenantFromAPIKey(v); t != "" {
-			return t
-		}
-	}
-	return ""
-}
-
-// tenantFromJWT decodes a JWT payload without verifying it and returns the
-// tenant it names: act_as_tenant first (a delegated call acts THERE), then
-// tenant. Any parse failure returns "" — an unreadable token is not a routing
-// decision, it is a 401 waiting to happen in whichever graph receives it.
-func tenantFromJWT(token string) string {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return ""
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	app, runAs, err := m.pick(r)
 	if err != nil {
-		return ""
+		var apiErr *apierr.Error
+		if errors.As(err, &apiErr) {
+			m.log.Warn("tenant refused", "code", apiErr.Code, "method", r.Method, "path", r.URL.Path)
+		}
+		presenter.Error(w, r, err)
+		return
 	}
-	var claims struct {
-		ActAsTenant string `json:"act_as_tenant"`
-		Tenant      string `json:"tenant"`
-	}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		return ""
-	}
-	if claims.ActAsTenant != "" {
-		return strings.ToLower(strings.TrimSpace(claims.ActAsTenant))
-	}
-	return strings.ToLower(strings.TrimSpace(claims.Tenant))
+	app.handler.ServeHTTP(w, r.WithContext(database.WithTenant(r.Context(), runAs)))
 }
 
-// tenantFromAPIKey reads the tenant a key was minted for.
+// pick returns the tenant graph that serves r and the tenant key every
+// statement of r runs as (SPA-14150, ADR-036 T3), or the refusal to answer
+// with.
 //
-// New keys are `paca_<tenant>_<random>` — three parts. Keys minted before the
-// tenant existed are `paca_<random>` — two parts — and return "", which lands
-// them on the primary: where they were created, and the only database whose
-// rows they hash to.
-//
-// Counting the parts is what separates the two shapes, rather than guessing
-// from the alphabet: a random hex tail is also lowercase letters and digits,
-// so `paca_deadbeef…` would otherwise read as a tenant called "deadbeef".
-func tenantFromAPIKey(key string) string {
-	parts := strings.Split(key, "_")
-	if len(parts) != 3 || parts[0] != "paca" || parts[1] == "" {
-		return ""
+// The primary serves what names no tenant at all: the login and other public
+// routes, and API keys minted before keys carried a tenant — those exist only
+// in the primary's database. It also receives requests whose token did not
+// verify, solely so its authentication can refuse them; such a request runs as
+// the tenant its token claims, which can only narrow what it reaches.
+func (m *tenantMux) pick(r *http.Request) (app *tenantApp, runAs string, err error) {
+	res, err := m.tenants.resolve(r)
+	if err != nil {
+		return nil, "", err
 	}
-	code := strings.ToLower(parts[1])
-	for _, c := range code {
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
-			return ""
+	if !res.decided {
+		if res.narrowTo != "" {
+			return m.primary, res.narrowTo, nil
 		}
+		return m.primary, database.TenantKey(m.primary.code), nil
 	}
-	return code
+	app, served := m.byCode[res.tenant]
+	if served {
+		return app, database.TenantKey(app.code), nil
+	}
+	if res.tenant == "" {
+		return nil, "", apierr.New(apierr.CodeTenantRequired,
+			"this token names no tenant; sign in again and choose a workspace")
+	}
+	return nil, "", apierr.New(apierr.CodeTenantNotServed,
+		"this deployment does not serve the tenant of this credential")
 }

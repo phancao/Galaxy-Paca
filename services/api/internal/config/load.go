@@ -189,6 +189,12 @@ func Load() (*Config, error) {
 	//   PACA_TENANT_BUCKET_<CODE>
 	tenants, tenantErrs := buildTenants(oidcTenant, dsn, redisURL, env("STORAGE_BUCKET", "paca"))
 	errs = append(errs, tenantErrs...)
+	// Nor without a tenant (SPA-18220): every platform token names the tenant
+	// it acts in, and a nameless deployment has nothing to compare it with —
+	// it would refuse them all, one 401 at a time.
+	if trustedIssuer != "" && len(tenants) > 0 && tenants[0].Code == "" {
+		errs = append(errs, fmt.Errorf("config: OIDC_TENANT (or PACA_TENANTS) must be set when GALAXY_TRUSTED_ISSUER is set"))
+	}
 
 	// ADR-058 D7: with SSO configured the password door is closed unless the
 	// operator opens it explicitly; without SSO it is the only door.

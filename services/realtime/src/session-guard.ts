@@ -13,7 +13,8 @@
 //      dead one does not.
 //   2. Periodic re-check — every revalidateIntervalMs the socket re-presents
 //      its token to the API and re-reads its permission for each project it
-//      joined. 401/403 on the token disconnects; 403/404 on a project, or a
+//      joined. 401/403 on the token, or an answer naming another user or
+//      tenant than the handshake did, disconnects; 403/404 on a project, or a
 //      namespace permission that is gone, removes the socket from those rooms.
 //      A transient failure (API unreachable, 5xx) keeps the socket until the
 //      next check — the expiry timer still bounds it.
@@ -139,7 +140,11 @@ export function startSessionGuard(
 		running = true;
 		try {
 			try {
-				await verifyTokenWithAPI(opts.apiUrl, socket.data.rawToken);
+				const now = await verifyTokenWithAPI(opts.apiUrl, socket.data.rawToken);
+				if (now.userId !== userId || now.tenant !== tenant) {
+					kick("token now belongs to another user or tenant");
+					return;
+				}
 			} catch (err) {
 				if (isStatus(err, 401, 403)) {
 					kick(`token rejected: HTTP ${err.status}`);
