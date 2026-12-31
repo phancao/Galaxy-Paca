@@ -65,6 +65,22 @@ func newFakeJWKSIssuer(t *testing.T) (string, *rsa.PrivateKey, string) {
 // signBearer stamps it on every token whose claims do not mention aud.
 const testAudience = "https://portal.example/paca-mcp"
 
+// testTenant is the tenant the bearer fixtures serve. Their sign function puts
+// it on every token whose claims do not mention `tenant`; a nil value drops
+// the claim.
+const testTenant = "galaxy"
+
+func inTestTenant(claims jwt.MapClaims) jwt.MapClaims {
+	v, ok := claims["tenant"]
+	switch {
+	case !ok:
+		claims["tenant"] = testTenant
+	case v == nil:
+		delete(claims, "tenant")
+	}
+	return claims
+}
+
 func signBearer(t *testing.T, issuer string, key *rsa.PrivateKey, kid string, claims jwt.MapClaims) string {
 	t.Helper()
 	if _, ok := claims["aud"]; !ok {
@@ -93,9 +109,9 @@ func newBearerFixture(t *testing.T) (*BearerAuthenticator, *memUserStore, func(c
 		oidc.NewProvider(issuer),
 		store,
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
-	).WithResourceAudience(testAudience)
+	).WithTenant(testTenant).WithResourceAudience(testAudience)
 	return auth, store, func(claims jwt.MapClaims) string {
-		return signBearer(t, issuer, key, kid, claims)
+		return signBearer(t, issuer, key, kid, inTestTenant(claims))
 	}
 }
 
@@ -224,9 +240,9 @@ func newBearerFixtureWithIssuerClaims(
 		oidc.NewProviderWithIssuerClaims(issuer, extraClaims),
 		store,
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
-	).WithResourceAudience(testAudience)
+	).WithTenant(testTenant).WithResourceAudience(testAudience)
 	return auth, store, func(claims jwt.MapClaims) string {
-		return signBearer(t, issuer, key, kid, claims)
+		return signBearer(t, issuer, key, kid, inTestTenant(claims))
 	}
 }
 

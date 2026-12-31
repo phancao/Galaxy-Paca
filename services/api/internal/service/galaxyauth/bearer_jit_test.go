@@ -81,6 +81,7 @@ func newJITFixture(t *testing.T, dir *fakeDirectory) *jitFixture {
 	// OIDC default role deliberately ADMIN: the delegated path must ignore it.
 	svc := New(store, roles, true, "ADMIN", log)
 	auth := NewBearerAuthenticator(oidc.NewProvider(issuer), store, log).
+		WithTenant(jitTenant).
 		WithResourceAudience(jitAudience).
 		WithResourceScopePrefix("mcp:paca:").
 		WithFleetScopePrefix("mcp:galaxy:").
@@ -364,6 +365,7 @@ func TestBearerJITIncompleteConfigStaysOff(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	dir := activeMember()
 	auth := NewBearerAuthenticator(oidc.NewProvider(issuer), store, log).
+		WithTenant(jitTenant).
 		WithResourceAudience(testAudience).
 		WithDelegatedJIT(DelegatedJIT{
 			Tenant:     "", // missing tenant: no gate to compare against

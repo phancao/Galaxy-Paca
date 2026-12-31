@@ -30,6 +30,7 @@ func TestLoad_BearerAudience(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			setMinimalEnv(t)
+			t.Setenv("OIDC_TENANT", "galaxy")
 			t.Setenv("GALAXY_TRUSTED_ISSUER", tc.issuer)
 			t.Setenv("GALAXY_BEARER_AUDIENCE", tc.audience)
 			t.Setenv("GALAXY_PORTAL_ORIGIN", tc.origin)
@@ -47,6 +48,37 @@ func TestLoad_BearerAudience(t *testing.T) {
 			}
 			if got := cfg.Security.GalaxyBearerAudience; got != tc.want {
 				t.Fatalf("audience = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// SPA-18220: trusted-issuer bearer auth needs a named tenant to hold tokens
+// against. PACA_TENANTS names one as well as OIDC_TENANT does.
+func TestLoad_BearerTenant(t *testing.T) {
+	for _, tc := range []struct {
+		name, oidcTenant, tenants string
+		wantErr                   bool
+	}{
+		{name: "no tenant refuses to start", wantErr: true},
+		{name: "OIDC_TENANT", oidcTenant: "galaxy"},
+		{name: "PACA_TENANTS", tenants: "galaxy,kiemthu"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setMinimalEnv(t)
+			t.Setenv("GALAXY_TRUSTED_ISSUER", "http://vortex-identity:8086")
+			t.Setenv("GALAXY_BEARER_AUDIENCE", "paca-api")
+			t.Setenv("OIDC_TENANT", tc.oidcTenant)
+			t.Setenv("PACA_TENANTS", tc.tenants)
+			_, err := Load()
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "OIDC_TENANT") {
+					t.Fatalf("expected a startup error naming OIDC_TENANT, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
 			}
 		})
 	}

@@ -9,7 +9,7 @@ import (
 func managers(t *testing.T) (primary, other *Manager) {
 	t.Helper()
 	base := New("one-secret-shared-by-every-tenant", time.Hour, 24*time.Hour)
-	return base.ForTenant("galaxy", true), base.ForTenant("tmo", false)
+	return base.ForTenant("galaxy"), base.ForTenant("tmo")
 }
 
 // Cả tiến trình ký bằng MỘT khoá, nên chữ ký hợp lệ chỉ nói "token này của
@@ -31,21 +31,41 @@ func TestATokenFromOneTenantIsRefusedByAnother(t *testing.T) {
 	}
 }
 
-// Token cũ (chưa có claim) chỉ tenant CHÍNH được nhận. Cho mọi tenant nhận
-// thì một nhượng bộ tương thích hoá chiếc chìa vạn năng.
-func TestALegacyTokenIsAcceptedOnlyByThePrimary(t *testing.T) {
-	base := New("one-secret-shared-by-every-tenant", time.Hour, 24*time.Hour)
-	legacy, err := base.IssueAccess("22222222-2222-2222-2222-222222222222", "cu", "USER", "fam", false)
+// Token không nêu tenant thì KHÔNG tenant có tên nào nhận, kể cả tenant chính
+// (SPA-18220). Chỉ bản triển khai không SSO — một tenant không tên — ký và
+// nhận token như vậy.
+func TestATokenNamingNoTenantIsRefusedByEveryNamedTenant(t *testing.T) {
+	nameless := New("one-secret-shared-by-every-tenant", time.Hour, 24*time.Hour)
+	tok, err := nameless.IssueAccess("22222222-2222-2222-2222-222222222222", "cu", "USER", "fam", false)
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
 
-	primary, other := managers(t)
-	if _, err := primary.Verify(legacy); err != nil {
-		t.Fatalf("primary must still accept sessions minted before the claim existed: %v", err)
+	if _, err := nameless.Verify(tok); err != nil {
+		t.Fatalf("the nameless tenant must accept its own session: %v", err)
 	}
-	if err := mustFail(t, other, legacy); !strings.Contains(err.Error(), "names no tenant") {
-		t.Errorf("want a 'names no tenant' refusal, got: %v", err)
+	primary, other := managers(t)
+	for _, m := range []*Manager{primary, other} {
+		if err := mustFail(t, m, tok); !strings.Contains(err.Error(), "names no tenant") {
+			t.Errorf("%s: want a 'names no tenant' refusal, got: %v", m.Tenant(), err)
+		}
+	}
+}
+
+// VerifySignature trả lời "có phải của chúng ta", không trả lời "của ai".
+func TestVerifySignatureReportsTheTenantWithoutJudgingIt(t *testing.T) {
+	galaxy, tmo := managers(t)
+	tok, _ := galaxy.IssueAccess("55555555-5555-5555-5555-555555555555", "an", "USER", "fam", false)
+
+	claims, err := tmo.VerifySignature(tok)
+	if err != nil {
+		t.Fatalf("same secret, so the signature must verify: %v", err)
+	}
+	if claims.Tenant != "galaxy" {
+		t.Errorf("want tenant claim 'galaxy', got %q", claims.Tenant)
+	}
+	if _, err := New("another-secret", time.Hour, time.Hour).VerifySignature(tok); err == nil {
+		t.Error("a token signed with another secret must not verify")
 	}
 }
 

@@ -17,10 +17,6 @@ type Manager struct {
 	accessTTL  time.Duration
 	refreshTTL time.Duration
 	tenant     string
-	// legacy is true only for the tenant that already held this deployment's
-	// data — the one whose users are carrying tokens minted before the
-	// tenant claim existed. Only it may accept a token that names no tenant.
-	legacy bool
 }
 
 // New returns a Manager configured with the given secret and token lifetimes.
@@ -44,14 +40,9 @@ func New(secret string, accessTTL, refreshTTL time.Duration) *Manager {
 // One process, one signing secret, several tenants — so refusing on the way
 // IN is what keeps a session from crossing over. Signing alone would not:
 // every tenant's tokens verify against the same key.
-//
-// `acceptsLegacy` must be true for exactly ONE tenant: the primary, whose
-// users hold tokens minted before the claim existed. Set it anywhere else and
-// an old session would be admitted by every workspace in the process.
-func (m *Manager) ForTenant(tenant string, acceptsLegacy bool) *Manager {
+func (m *Manager) ForTenant(tenant string) *Manager {
 	c := *m
 	c.tenant = tenant
-	c.legacy = acceptsLegacy
 	return &c
 }
 
@@ -103,8 +94,11 @@ func (m *Manager) sign(sub, username, role, familyID string, ttl time.Duration, 
 	return signed, nil
 }
 
-// Verify parses and validates a token, returning its claims.
-func (m *Manager) Verify(tokenStr string) (*domainauth.Claims, error) {
+// VerifySignature checks that this process signed the token and that it is in
+// date. It says nothing about WHOSE tenant the token belongs to: read
+// Claims.Tenant to learn which tenant to ask, and let that tenant's own
+// Manager.Verify admit it.
+func (m *Manager) VerifySignature(tokenStr string) (*domainauth.Claims, error) {
 	t, err := jwt.ParseWithClaims(tokenStr, &domainauth.Claims{}, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("token: unexpected signing method: %v", t.Header["alg"])
@@ -119,24 +113,31 @@ func (m *Manager) Verify(tokenStr string) (*domainauth.Claims, error) {
 	if !ok || !t.Valid {
 		return nil, fmt.Errorf("token: invalid claims")
 	}
+	return claims, nil
+}
+
+// Verify parses and validates a token of THIS Manager's tenant, returning its
+// claims.
+func (m *Manager) Verify(tokenStr string) (*domainauth.Claims, error) {
+	claims, err := m.VerifySignature(tokenStr)
+	if err != nil {
+		return nil, err
+	}
 
 	// A valid signature says the token is ours; it does not say it is THIS
 	// tenant's. All tenants in a process share one secret, so a session from
 	// another workspace verifies perfectly and would otherwise be admitted
 	// into a database it has no business in.
 	//
-	// A token naming NO tenant predates this claim. Those were all issued by
-	// the tenant that is now primary, so only the primary accepts them —
-	// letting every tenant accept them would turn a compatibility allowance
-	// into a skeleton key.
-	if claims.Tenant == "" {
-		// A Manager that was never given a tenant is a single-tenant
-		// deployment: it signs no claim and accepts none, exactly as before
-		// any of this existed.
-		if m.tenant != "" && !m.legacy {
-			return nil, fmt.Errorf("token: names no tenant, and %q is not the primary", m.tenant)
-		}
-	} else if claims.Tenant != m.tenant {
+	// A token naming NO tenant is refused by every named tenant (SPA-18220).
+	// Such tokens predate the claim (07/09/2026) and have long outlived the
+	// refresh lifetime. Only a Manager that was never given a tenant — the
+	// single nameless tenant of a deployment without SSO — signs no claim and
+	// accepts none.
+	if claims.Tenant == "" && m.tenant != "" {
+		return nil, fmt.Errorf("token: names no tenant, presented to %q", m.tenant)
+	}
+	if claims.Tenant != m.tenant {
 		return nil, fmt.Errorf("token: minted for tenant %q, presented to %q", claims.Tenant, m.tenant)
 	}
 

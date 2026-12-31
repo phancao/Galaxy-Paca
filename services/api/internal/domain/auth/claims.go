@@ -28,12 +28,11 @@ type Claims struct {
 	// several tenants, each with its own database, so the claim is what tells
 	// a request which one to go to.
 	//
-	// It is read UNVERIFIED to pick the tenant, and then verified twice over:
-	// the signature covers it, and that tenant's own middleware refuses a
-	// token naming anyone else. Flipping it therefore buys nothing — the
-	// forged request lands in a graph whose verification it cannot pass.
+	// The signature covering it is checked before it picks a tenant, and that
+	// tenant's own middleware checks it again and refuses a token naming
+	// anyone else.
 	//
-	// Empty on tokens minted before this claim existed; those belong to the
-	// primary tenant, which is where they were issued.
+	// Empty only in a deployment without SSO, whose single tenant has no name.
+	// A named tenant refuses a token without it.
 	Tenant string `json:"tenant,omitempty"`
 }

@@ -2,23 +2,21 @@ package bootstrap
 
 import (
 	"context"
-	"encoding/base64"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Paca-AI/api/internal/platform/database"
+	jwttoken "github.com/Paca-AI/api/internal/platform/token"
 )
 
-// SPA-14150: the tenant every statement of a request runs as is the effective
-// tenant of the credential it carries — never the graph's when the two differ.
-
-func fakeJWT(payload string) string {
-	enc := base64.RawURLEncoding.EncodeToString
-	return enc([]byte(`{"alg":"none"}`)) + "." + enc([]byte(payload)) + ".sig"
-}
+// SPA-14150: every statement of a request runs as the tenant its credential
+// names — never as another tenant's, even when the token behind it does not
+// verify. The served cases are pinned in tenant_source_test.go; these are the
+// ones where the two could differ.
 
 func recordingApp(code string, got *[2]string) *tenantApp {
 	return &tenantApp{code: code, handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -27,11 +25,12 @@ func recordingApp(code string, got *[2]string) *tenantApp {
 	})}
 }
 
-func TestMuxBindsTheCredentialsTenantForTheDatabase(t *testing.T) {
+func TestMuxNarrowsAnUnverifiedTokenToTheTenantItClaims(t *testing.T) {
 	var got [2]string
 	galaxy := recordingApp("galaxy", &got)
 	kiemthu := recordingApp("kiemthu", &got)
 	m := newTenantMux(galaxy, map[string]*tenantApp{"galaxy": galaxy, "kiemthu": kiemthu},
+		tenantResolver{session: jwttoken.New(sourceSecret, time.Hour, time.Hour)},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	cases := []struct {
@@ -39,28 +38,15 @@ func TestMuxBindsTheCredentialsTenantForTheDatabase(t *testing.T) {
 		prep            func(r *http.Request)
 		graph, bindsTen string
 	}{
-		{"bearer tenant", func(r *http.Request) {
-			r.Header.Set("Authorization", "Bearer "+fakeJWT(`{"tenant":"kiemthu"}`))
-		}, "kiemthu", "kiemthu"},
-		{"act_as_tenant wins", func(r *http.Request) {
-			r.Header.Set("Authorization", "Bearer "+fakeJWT(`{"tenant":"galaxy","act_as_tenant":" KiemThu "}`))
-		}, "kiemthu", "kiemthu"},
-		{"session cookie", func(r *http.Request) {
-			r.AddCookie(&http.Cookie{Name: "access_token", Value: fakeJWT(`{"tenant":"kiemthu"}`)})
-		}, "kiemthu", "kiemthu"},
-		{"tenant api key", func(r *http.Request) {
-			r.Header.Set("X-API-Key", "paca_kiemthu_abc123")
-		}, "kiemthu", "kiemthu"},
+		{"served tenant", func(r *http.Request) { bearer(r, unverifiable(t, "kiemthu")) }, "galaxy", "kiemthu"},
+		{"unserved tenant", func(r *http.Request) { bearer(r, unverifiable(t, "zeta")) }, "galaxy", "zeta"},
 		{"no credential runs as the graph", func(*http.Request) {}, "galaxy", "galaxy"},
 		{"legacy key runs as the primary", func(r *http.Request) {
 			r.Header.Set("X-API-Key", "paca_abc123")
 		}, "galaxy", "galaxy"},
-		// A tenant this process does not serve lands on the primary graph —
-		// and is bound to ITS OWN tenant there, so it reads none of the
-		// primary's rows even before the graph's 401.
-		{"unserved tenant reads nothing of the primary", func(r *http.Request) {
-			r.Header.Set("Authorization", "Bearer "+fakeJWT(`{"tenant":"zeta"}`))
-		}, "galaxy", "zeta"},
+		{"a header that is no token at all", func(r *http.Request) {
+			r.Header.Set("Authorization", "Bearer opaque")
+		}, "galaxy", "galaxy"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -75,12 +61,28 @@ func TestMuxBindsTheCredentialsTenantForTheDatabase(t *testing.T) {
 	}
 }
 
-func TestMuxBindsTheNamelessTenantKey(t *testing.T) {
+// A deployment without SSO has one nameless tenant, and its sessions carry no
+// tenant claim: they keep working.
+func TestMuxServesTheNamelessTenant(t *testing.T) {
 	var got [2]string
 	only := recordingApp("", &got)
-	m := newTenantMux(only, map[string]*tenantApp{"": only}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	m.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/projects", nil))
-	if got[1] != database.NamelessTenant {
-		t.Fatalf("nameless deployment bound %q, want %q", got[1], database.NamelessTenant)
+	m := newTenantMux(only, map[string]*tenantApp{"": only},
+		tenantResolver{session: jwttoken.New(sourceSecret, time.Hour, time.Hour)},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	session, err := sessionManager("").IssueAccess("sub", "an", "USER", "fam", false)
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	for name, prep := range map[string]func(*http.Request){
+		"no credential": func(*http.Request) {},
+		"session":       func(r *http.Request) { cookie(r, "access_token", session) },
+	} {
+		got = [2]string{}
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/projects", nil)
+		prep(r)
+		m.ServeHTTP(httptest.NewRecorder(), r)
+		if got[1] != database.NamelessTenant {
+			t.Fatalf("%s: nameless deployment bound %q, want %q", name, got[1], database.NamelessTenant)
+		}
 	}
 }

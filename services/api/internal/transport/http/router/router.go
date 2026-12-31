@@ -63,7 +63,7 @@ func New(deps Deps) http.Handler {
 	// Trusted-issuer RS256 bearer auth (ADR-038).  Runs before the per-route
 	// Authn middleware, which keeps an identity established here.
 	if deps.GalaxyBearer != nil {
-		r.Use(httpmw.GalaxyBearer(deps.GalaxyBearer, deps.Log))
+		r.Use(httpmw.GalaxyBearer(deps.GalaxyBearer, deps.TokenManager.Tenant(), deps.Log))
 	}
 
 	r.Route("/api", func(r chi.Router) {

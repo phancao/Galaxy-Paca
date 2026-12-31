@@ -110,6 +110,15 @@ type tenantApp struct {
 func New(cfg *config.Config) (*App, error) {
 	log := logger.New(cfg.Env)
 
+	// One verifier for trusted-issuer tokens, shared by the multiplexer (which
+	// tenant is this?) and every tenant's own authentication (is it mine?), so
+	// both judge a token by the same keys. nil when no issuer is trusted.
+	var trustedIssuer *oidcplatform.Provider
+	if cfg.Security.GalaxyTrustedIssuer != "" {
+		trustedIssuer = oidcplatform.NewProviderWithIssuerClaims(
+			cfg.Security.GalaxyTrustedIssuer, cfg.Security.GalaxyTrustedIssuerClaims)
+	}
+
 	apps := make([]*tenantApp, 0, len(cfg.Tenants))
 	byCode := make(map[string]*tenantApp, len(cfg.Tenants))
 	for _, tc := range cfg.Tenants {
@@ -117,7 +126,7 @@ func New(cfg *config.Config) (*App, error) {
 		if tc.Code != "" {
 			tlog = log.With("tenant", tc.Code)
 		}
-		app, err := newTenant(cfg, tc, tlog)
+		app, err := newTenant(cfg, tc, trustedIssuer, tlog)
 		if err != nil {
 			return nil, fmt.Errorf("bootstrap: tenant %q: %w", tc.Code, err)
 		}
@@ -144,7 +153,14 @@ func New(cfg *config.Config) (*App, error) {
 		}
 	}
 
-	mux := newTenantMux(apps[0], byCode, log)
+	resolver := tenantResolver{
+		session: jwttoken.New(cfg.JWT.Secret, cfg.JWT.AccessTTL, cfg.JWT.RefreshTTL),
+	}
+	if trustedIssuer != nil {
+		resolver.platform = trustedIssuer
+		resolver.audience = cfg.Security.GalaxyBearerAudience
+	}
+	mux := newTenantMux(apps[0], byCode, resolver, log)
 	// ADR-038 T7: the one route that may act on a tenant it was not routed to.
 	// Off unless the platform secret is configured — see tenant_admin.go.
 	mux.internal = newTenantAdminHandler(byCode, cfg.GalaxyAI.ServiceSecret, log)
@@ -196,7 +212,7 @@ func poolBudget(tenants int) (open, idle int) {
 }
 
 // newTenant builds the whole dependency graph for exactly one tenant.
-func newTenant(cfg *config.Config, tc config.TenantConfig, log *slog.Logger) (*tenantApp, error) {
+func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcplatform.Provider, log *slog.Logger) (*tenantApp, error) {
 	// --- Platform -----------------------------------------------------------
 	// Split ONE connection budget across the tenants rather than giving each
 	// the single-pool default: N pools of 25 against a server that allows 100
@@ -275,11 +291,10 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, log *slog.Logger) (*t
 	// Every tenant in the process signs with the SAME secret, so a valid
 	// signature proves only "we minted this", never "this workspace minted
 	// this". Binding the manager to a tenant is what closes the gap: it
-	// stamps the claim on the way out and refuses a foreign one on the way
-	// in. The primary additionally accepts sessions minted before the claim
-	// existed — they were all issued by it.
+	// stamps the claim on the way out and refuses a foreign or missing one on
+	// the way in.
 	tokenManager := jwttoken.New(cfg.JWT.Secret, cfg.JWT.AccessTTL, cfg.JWT.RefreshTTL).
-		ForTenant(tc.Code, tc.Code == cfg.Primary().Code)
+		ForTenant(tc.Code)
 	permissionStore := pgRepo.NewAuthzPermissionStore(db)
 	authorizer := authz.NewAuthorizer(permissionStore)
 
@@ -540,15 +555,13 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, log *slog.Logger) (*t
 	// Trusted-issuer RS256 bearer auth: platform tokens (with act_as) map to
 	// local users via users.oidc_sub; unknown principals are rejected.
 	var galaxyBearer httpmw.GalaxyBearerAuthenticator
-	if cfg.Security.GalaxyTrustedIssuer != "" {
+	if trustedIssuer != nil {
 		// Audience + scope enforcement (PACA-C1): the aud claim is checked
 		// against the configured resource id, and scope-bearing tokens must
 		// target Paca (foreign-resource tokens rejected; read-only tokens
 		// denied writes).
-		bearer := galaxyauthsvc.NewBearerAuthenticator(
-			oidcplatform.NewProviderWithIssuerClaims(
-				cfg.Security.GalaxyTrustedIssuer, cfg.Security.GalaxyTrustedIssuerClaims),
-			userRepo, log).
+		bearer := galaxyauthsvc.NewBearerAuthenticator(trustedIssuer, userRepo, log).
+			WithTenant(tc.Code).
 			WithResourceAudience(cfg.Security.GalaxyBearerAudience).
 			WithResourceScopePrefix(cfg.Security.GalaxyResourceScopePrefix).
 			WithFleetScopePrefix(cfg.Security.GalaxyFleetScopePrefix).

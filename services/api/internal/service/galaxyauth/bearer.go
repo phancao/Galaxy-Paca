@@ -27,6 +27,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	userdom "github.com/Paca-AI/api/internal/domain/user"
+	"github.com/Paca-AI/api/internal/platform/credential"
 	"github.com/Paca-AI/api/internal/platform/vortexidentity"
 )
 
@@ -108,6 +109,12 @@ type BearerAuthenticator struct {
 	// every token is refused (PACA-2).
 	audience string
 
+	// tenant is the tenant whose accounts this authenticator resolves to. A
+	// token acting in any other tenant, or naming none, is rejected whether or
+	// not the person already has an account here. It is mandatory — while
+	// empty, every token is refused (SPA-18220).
+	tenant string
+
 	// resourceScopePrefix, when non-empty, enables scope enforcement (PACA-C1).
 	// It is Paca's own resource-scope prefix (e.g. "mcp:paca:"). A token that
 	// carries any resource-family scope (the segment up to the first colon,
@@ -157,6 +164,14 @@ func NewBearerAuthenticator(verifier TokenVerifier, users BearerUserStore, log *
 // Returns the receiver for fluent wiring.
 func (a *BearerAuthenticator) WithResourceAudience(aud string) *BearerAuthenticator {
 	a.audience = strings.TrimSpace(aud)
+	return a
+}
+
+// WithTenant configures the tenant every bearer token must act in
+// (SPA-18220). Mandatory: without it AuthenticateBearer refuses every token.
+// Returns the receiver for fluent wiring.
+func (a *BearerAuthenticator) WithTenant(code string) *BearerAuthenticator {
+	a.tenant = strings.ToLower(strings.TrimSpace(code))
 	return a
 }
 
@@ -244,6 +259,9 @@ func (a *BearerAuthenticator) AuthenticateBearer(ctx context.Context, rawToken, 
 	if a.audience == "" {
 		return nil, "", errors.New("galaxyauth: no bearer audience configured")
 	}
+	if a.tenant == "" {
+		return nil, "", errors.New("galaxyauth: no tenant configured")
+	}
 	claims, err := a.verifier.VerifyToken(ctx, rawToken, a.audience)
 	if err != nil {
 		return nil, "", err
@@ -251,6 +269,13 @@ func (a *BearerAuthenticator) AuthenticateBearer(ctx context.Context, rawToken, 
 
 	if err := a.enforceScope(claims, method); err != nil {
 		return nil, "", err
+	}
+
+	// The tenant and the person come from the same verified token. An existing
+	// account is no reason to skip this: the same person may hold one in
+	// several tenants, and the token says which of them it is for.
+	if tenant := credential.EffectiveTenant(claims); tenant != a.tenant {
+		return nil, "", fmt.Errorf("galaxyauth: bearer token acts in tenant %q, not in %q", tenant, a.tenant)
 	}
 
 	tokenSub, _ := claims["sub"].(string)
@@ -296,7 +321,7 @@ func (a *BearerAuthenticator) provisionDelegated(ctx context.Context, claims jwt
 	if !a.jit.trusts(actor) {
 		return refuse("delegator %q is not trusted", actor)
 	}
-	tenant := tokenTenant(claims)
+	tenant := credential.EffectiveTenant(claims)
 	if tenant != a.jit.Tenant {
 		return refuse("token tenant %q is not this deployment's tenant %q", tenant, a.jit.Tenant)
 	}
@@ -356,19 +381,6 @@ func delegatingActor(claims jwt.MapClaims, tokenSub, principal string) string {
 	if act, ok := claims["act"].(map[string]any); ok {
 		if s, ok := act["sub"].(string); ok {
 			return strings.TrimSpace(s)
-		}
-	}
-	return ""
-}
-
-// tokenTenant mirrors the OIDC handler's effectiveTenant (ADR-058):
-// act_as_tenant, else tenant, trimmed and lower-cased.
-func tokenTenant(claims jwt.MapClaims) string {
-	for _, key := range []string{"act_as_tenant", "tenant"} {
-		if v, ok := claims[key].(string); ok {
-			if v = strings.ToLower(strings.TrimSpace(v)); v != "" {
-				return v
-			}
 		}
 	}
 	return ""
