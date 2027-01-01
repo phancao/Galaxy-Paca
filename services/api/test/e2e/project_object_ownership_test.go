@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -28,9 +29,21 @@ const projectRoutePrefix = "/api/v1/projects/{projectId}"
 var pathParam = regexp.MustCompile(`\{([^}]+)\}`)
 
 type ownerClient struct {
-	env    *e2eEnv
-	client *http.Client
-	token  string
+	env     *e2eEnv
+	client  *http.Client
+	token   string
+	agentID string // set when an agent of the project is calling, not a person
+}
+
+// agentOf is the first agent of a project calling for itself, the way the
+// agent service does.
+func agentOf(env *e2eEnv, project projectObjects) ownerClient {
+	return ownerClient{env: env, client: &http.Client{Timeout: 30 * time.Second}, agentID: project.params["agentId"]}
+}
+
+// anonymousCaller has no session and no key.
+func anonymousCaller(env *e2eEnv) ownerClient {
+	return ownerClient{env: env, client: &http.Client{Timeout: 30 * time.Second}}
 }
 
 // call sends one request and returns the status and the body without its
@@ -49,6 +62,10 @@ func (o ownerClient) call(t *testing.T, method, path string, body any) (int, str
 	req.Header.Set("Content-Type", "application/json")
 	if o.token != "" {
 		req.Header.Set("Authorization", "Bearer "+o.token)
+	}
+	if o.agentID != "" {
+		req.Header.Set("X-API-Key", e2eAgentKey)
+		req.Header.Set("X-Agent-ID", o.agentID)
 	}
 	resp := mustDo(t, o.client, req)
 	defer func() { _ = resp.Body.Close() }()
@@ -122,6 +139,11 @@ func seedProjectObjects(t *testing.T, o ownerClient, name string) projectObjects
 		t.Fatalf("find owner membership: %v", err)
 	}
 
+	var ownerRoleID string
+	if err := env.db.GetContext(env.ctx, &ownerRoleID, `SELECT project_role_id FROM project_members WHERE id = $1`, memberID); err != nil {
+		t.Fatalf("find owner role: %v", err)
+	}
+
 	p := map[string]string{"projectId": projectID}
 	siblings := map[string]string{}
 	p["roleId"] = add("project_roles", "project_id, role_name, permissions", projectID, "extra", `{}`)
@@ -190,6 +212,9 @@ func seedProjectObjects(t *testing.T, o ownerClient, name string) projectObjects
 			projectID, name+" agent", fmt.Sprintf("agent-%d", i), "provider", "model", "secret", "http://llm.invalid")
 		if i == 0 {
 			p["agentId"] = agent
+			// The agent holds the owner's role, so that only the object checks
+			// can refuse what it asks for.
+			add("project_members", "project_id, agent_id, member_type, project_role_id", projectID, agent, "agent", ownerRoleID)
 		}
 		children["serverId"] = add("agent_mcp_servers", "agent_id, server_name, transport", agent, name+" server", "http")
 		children["skillId"] = add("agent_skills", "agent_id, skill_name, skill_source", agent, name+" skill", "inline")
@@ -317,6 +342,7 @@ func TestE2EProjectObjects_RoutesRefuseObjectsOfAnotherProject(t *testing.T) {
 	mine := seedProjectObjects(t, alice, "alpha")
 	theirs := seedProjectObjects(t, bob, "beta")
 	before := tableCounts(t, env)
+	callers := map[string]ownerClient{"owner": alice, "agent": agentOf(env, mine)}
 
 	for _, route := range projectRoutes(t, env) {
 		params := route.params()
@@ -346,7 +372,11 @@ func TestE2EProjectObjects_RoutesRefuseObjectsOfAnotherProject(t *testing.T) {
 					}
 					return mine.params[route.objectParam(param)]
 				})
-				requireSameAnswerAsMissing(t, alice, route.method, named, missing, route.body(), route.body())
+				for caller, o := range callers {
+					t.Run(caller, func(t *testing.T) {
+						requireSameAnswerAsMissing(t, o, route.method, named, missing, route.body(), route.body())
+					})
+				}
 			})
 		}
 		for _, child := range params {
@@ -363,7 +393,11 @@ func TestE2EProjectObjects_RoutesRefuseObjectsOfAnotherProject(t *testing.T) {
 						return mine.params[route.objectParam(param)]
 					})
 				}
-				requireSameAnswerAsMissing(t, alice, route.method, with(sibling), with(uuid.NewString()), route.body(), route.body())
+				for caller, o := range callers {
+					t.Run(caller, func(t *testing.T) {
+						requireSameAnswerAsMissing(t, o, route.method, with(sibling), with(uuid.NewString()), route.body(), route.body())
+					})
+				}
 			})
 		}
 	}
@@ -430,6 +464,7 @@ func TestE2EProjectObjects_BodiesRefuseObjectsOfAnotherProject(t *testing.T) {
 	p, f := mine.params, theirs.params
 	project := "/api/v1/projects/" + p["projectId"]
 	before := tableCounts(t, env)
+	callers := map[string]ownerClient{"owner": alice, "agent": agentOf(env, mine)}
 
 	// %s is replaced by the other project's id, then by an id nobody has.
 	cases := []struct {
@@ -472,8 +507,12 @@ func TestE2EProjectObjects_BodiesRefuseObjectsOfAnotherProject(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			path := project + c.path
-			requireSameAnswerAsMissing(t, alice, c.method, path, path,
-				fmt.Sprintf(c.body, c.foreign), fmt.Sprintf(c.body, uuid.NewString()))
+			for caller, o := range callers {
+				t.Run(caller, func(t *testing.T) {
+					requireSameAnswerAsMissing(t, o, c.method, path, path,
+						fmt.Sprintf(c.body, c.foreign), fmt.Sprintf(c.body, uuid.NewString()))
+				})
+			}
 		})
 	}
 	if after := tableCounts(t, env); fmt.Sprint(after) != fmt.Sprint(before) {
@@ -569,14 +608,47 @@ func TestE2EProjectObjects_PublicProjectOpensOnlyItsOwnObjects(t *testing.T) {
 	if _, err := env.db.ExecContext(env.ctx, `UPDATE projects SET is_public = true WHERE id = $1`, public.params["projectId"]); err != nil {
 		t.Fatalf("publish project: %v", err)
 	}
-	anonymous := ownerClient{env: env, client: &http.Client{Timeout: 30 * time.Second}}
-	for _, suffix := range []string{"", "/activities", "/links", "/worklogs", "/wiki-links"} {
-		base := "/api/v1/projects/" + public.params["projectId"] + "/tasks/"
-		if status, body := anonymous.call(t, http.MethodGet, base+public.params["taskId"]+suffix, nil); status != http.StatusOK {
-			t.Errorf("own task%s: expected 200, got %d %s", suffix, status, body)
+	anonymous := anonymousCaller(env)
+	own := func(route projectRoute) func(string) string {
+		return func(param string) string { return public.params[route.objectParam(param)] }
+	}
+	open := map[string]bool{}
+	for _, route := range projectRoutes(t, env) {
+		if strings.Contains(route.pattern, "/attachments") && env.attachmentSvc == nil {
+			continue
 		}
-		requireSameAnswerAsMissing(t, anonymous, http.MethodGet,
-			base+private.params["taskId"]+suffix, base+uuid.NewString()+suffix, nil, nil)
+		status, body := anonymous.call(t, route.method, route.path(own(route)), route.body())
+		if status == http.StatusUnauthorized {
+			continue // not open to the public
+		}
+		if route.method != http.MethodGet || status != http.StatusOK {
+			t.Errorf("%s: a visitor got %d %s", route, status, body)
+			continue
+		}
+		open[strings.TrimPrefix(strings.TrimSuffix(route.pattern, "/"), projectRoutePrefix)] = true
+		for i, foreign := range route.params() {
+			if foreign == "taskNumber" {
+				continue
+			}
+			t.Run(route.String()+" foreign "+foreign, func(t *testing.T) {
+				with := func(value func(param string) string) string {
+					return route.path(func(param string) string {
+						if slices.Contains(route.params()[i:], param) {
+							return value(param)
+						}
+						return own(route)(param)
+					})
+				}
+				requireSameAnswerAsMissing(t, anonymous, route.method,
+					with(func(param string) string { return private.params[route.objectParam(param)] }),
+					with(func(string) string { return uuid.NewString() }), nil, nil)
+			})
+		}
+	}
+	for _, suffix := range []string{"", "/activities", "/links", "/worklogs", "/wiki-links"} {
+		if !open["/tasks/{taskId}"+suffix] {
+			t.Errorf("expected a visitor to read /tasks/{taskId}%s of a public project", suffix)
+		}
 	}
 }
 
@@ -592,5 +664,52 @@ func TestE2EProjectObjects_PermissionIsCheckedFirst(t *testing.T) {
 		if status, body := bob.call(t, http.MethodGet, base+task+"/activities", nil); status != http.StatusForbidden {
 			t.Errorf("expected 403, got %d %s", status, body)
 		}
+	}
+}
+
+// An agent is refused other projects' objects, not its own project's.
+func TestE2EProjectObjects_AgentIsServedItsOwnProject(t *testing.T) {
+	env := newE2EEnv(t)
+	alice := seedProjectOwner(t, env, "alice")
+	bob := seedProjectOwner(t, env, "bob")
+	mine := seedProjectObjects(t, alice, "alpha")
+	theirs := seedProjectObjects(t, bob, "beta")
+	agent := agentOf(env, mine)
+	project := "/api/v1/projects/" + mine.params["projectId"]
+
+	for _, route := range projectRoutes(t, env) {
+		if route.method != http.MethodGet || !strings.Contains(route.pattern, "{taskId}") ||
+			(strings.Contains(route.pattern, "/attachments") && env.attachmentSvc == nil) {
+			continue
+		}
+		path := route.path(func(param string) string { return mine.params[route.objectParam(param)] })
+		if status, body := agent.call(t, route.method, path, nil); status != http.StatusOK {
+			t.Errorf("%s: expected 200, got %d %s", route, status, body)
+		}
+	}
+	if status, body := agent.call(t, http.MethodPatch, project+"/tasks/"+mine.params["taskId"],
+		map[string]any{"sprint_id": mine.params["sprintId"]}); status != http.StatusOK {
+		t.Errorf("own task and sprint: expected 200, got %d %s", status, body)
+	}
+	if status, body := agent.call(t, http.MethodGet,
+		"/api/v1/projects/"+theirs.params["projectId"]+"/tasks/"+theirs.params["taskId"], nil); status != http.StatusForbidden {
+		t.Errorf("project the agent is not in: expected 403, got %d %s", status, body)
+	}
+
+	// Copying configuration asks what the agent may read, not what the person
+	// behind the agent key may.
+	copyFromTheirs := func() (int, string) {
+		return agent.call(t, http.MethodPost, project+"/copy-config", map[string]any{"source_project_id": theirs.params["projectId"]})
+	}
+	if status, body := copyFromTheirs(); status != http.StatusNotFound {
+		t.Errorf("source the agent cannot read: expected 404, got %d %s", status, body)
+	}
+	role := createProjectRoleWithReadOnly(t, env, theirs.params["projectId"])
+	if _, err := env.db.ExecContext(env.ctx, `INSERT INTO project_members (project_id, agent_id, member_type, project_role_id)
+		VALUES ($1, $2, 'agent', $3)`, theirs.params["projectId"], agent.agentID, role); err != nil {
+		t.Fatalf("let the agent read the source: %v", err)
+	}
+	if status, body := copyFromTheirs(); status != http.StatusOK {
+		t.Errorf("source the agent may read: expected 200, got %d %s", status, body)
 	}
 }
