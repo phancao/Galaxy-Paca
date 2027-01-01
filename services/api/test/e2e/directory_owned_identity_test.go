@@ -88,7 +88,8 @@ func adminCredentials(t *testing.T, env *e2eEnv, username string) map[string]htt
 	}
 }
 
-func sendAdmin(t *testing.T, env *e2eEnv, cred http.Header, method, path string, body map[string]any) *http.Response {
+// sendAdmin sends one admin request and returns its status and JSON envelope.
+func sendAdmin(t *testing.T, env *e2eEnv, cred http.Header, method, path string, body map[string]any, want int) envelope {
 	t.Helper()
 	req := mustRequest(env.ctx, t, method, env.base+path, jsonBody(t, body))
 	for k, v := range cred {
@@ -96,8 +97,13 @@ func sendAdmin(t *testing.T, env *e2eEnv, cred http.Header, method, path string,
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp := mustDo(t, &http.Client{}, req)
-	t.Cleanup(func() { _ = resp.Body.Close() })
-	return resp
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != want {
+		t.Errorf("expected HTTP %d, got %d", want, resp.StatusCode)
+	}
+	var out envelope
+	decodeJSON(t, resp, &out)
+	return out
 }
 
 func TestE2E_IdentityFieldsAreRefusedFromAdmins(t *testing.T) {
@@ -118,11 +124,9 @@ func TestE2E_IdentityFieldsAreRefusedFromAdmins(t *testing.T) {
 	for credName, cred := range creds {
 		for name, body := range updates {
 			t.Run(credName+"/update/"+name, func(t *testing.T) {
-				resp := sendAdmin(t, env, cred, http.MethodPatch, "/api/v1/admin/users/"+target.String(), body)
-				if resp.StatusCode != http.StatusForbidden {
-					t.Errorf("expected HTTP 403, got %d", resp.StatusCode)
-				} else {
-					assertErrorCode(t, resp, identityManagedCode)
+				got := sendAdmin(t, env, cred, http.MethodPatch, "/api/v1/admin/users/"+target.String(), body, http.StatusForbidden)
+				if got.ErrorCode != identityManagedCode {
+					t.Errorf("expected error_code %q, got %q", identityManagedCode, got.ErrorCode)
 				}
 				if got := readIdentityRow(t, env, target); got != before {
 					t.Errorf("a refused request changed the row: before %+v, after %+v", before, got)
@@ -139,11 +143,9 @@ func TestE2E_IdentityFieldsAreRefusedFromAdmins(t *testing.T) {
 				for k, v := range extra {
 					body[k] = v
 				}
-				resp := sendAdmin(t, env, cred, http.MethodPost, "/api/v1/admin/users", body)
-				if resp.StatusCode != http.StatusForbidden {
-					t.Errorf("expected HTTP 403, got %d", resp.StatusCode)
-				} else {
-					assertErrorCode(t, resp, identityManagedCode)
+				got := sendAdmin(t, env, cred, http.MethodPost, "/api/v1/admin/users", body, http.StatusForbidden)
+				if got.ErrorCode != identityManagedCode {
+					t.Errorf("expected error_code %q, got %q", identityManagedCode, got.ErrorCode)
 				}
 				var rows int
 				if err := env.db.GetContext(env.ctx, &rows, `SELECT count(*) FROM users WHERE username = $1`, username); err != nil {
@@ -162,42 +164,36 @@ func TestE2E_AdminsKeepTheOtherFields(t *testing.T) {
 	cred := adminCredentials(t, env, "other-fields-admin")["session"]
 	target := syncedUser(t, env, "synced.person", "person@vortex.test", "sub-person")
 
-	resp := sendAdmin(t, env, cred, http.MethodPatch, "/api/v1/admin/users/"+target.String(),
-		map[string]any{"full_name": "Renamed", "role": "ADMIN"})
-	assertStatus(t, resp, http.StatusOK)
+	sendAdmin(t, env, cred, http.MethodPatch, "/api/v1/admin/users/"+target.String(),
+		map[string]any{"full_name": "Renamed", "role": "ADMIN"}, http.StatusOK)
 	want := identityRow{FullName: "Renamed", Role: "ADMIN", Email: "person@vortex.test", OIDCSub: "sub-person"}
 	if got := readIdentityRow(t, env, target); got != want {
 		t.Fatalf("want %+v, got %+v", want, got)
 	}
 
-	resp = sendAdmin(t, env, cred, http.MethodPost, "/api/v1/admin/users",
-		map[string]any{"username": "local-only", "password": "password-1", "full_name": "Local Only"})
-	assertStatus(t, resp, http.StatusCreated)
+	sendAdmin(t, env, cred, http.MethodPost, "/api/v1/admin/users",
+		map[string]any{"username": "local-only", "password": "password-1", "full_name": "Local Only"}, http.StatusCreated)
 }
 
 func TestE2E_WithoutVortexAdminsStillSetIdentity(t *testing.T) {
 	env := newE2EEnv(t)
 	cred := adminCredentials(t, env, "standalone-admin")["api_key"]
 
-	resp := sendAdmin(t, env, cred, http.MethodPost, "/api/v1/admin/users", map[string]any{
+	created := sendAdmin(t, env, cred, http.MethodPost, "/api/v1/admin/users", map[string]any{
 		"username": "standalone", "password": "password-1", "full_name": "Standalone",
 		"email": "first@local.test", "oidc_sub": "sub-first",
-	})
-	assertStatus(t, resp, http.StatusCreated)
-	var created envelope
-	decodeJSON(t, resp, &created)
+	}, http.StatusCreated)
 	id := uuid.MustParse(assertDataMap(t, created)["id"].(string))
 
-	resp = sendAdmin(t, env, cred, http.MethodPatch, "/api/v1/admin/users/"+id.String(),
-		map[string]any{"email": "second@local.test", "oidc_sub": "sub-second"})
-	assertStatus(t, resp, http.StatusOK)
+	sendAdmin(t, env, cred, http.MethodPatch, "/api/v1/admin/users/"+id.String(),
+		map[string]any{"email": "second@local.test", "oidc_sub": "sub-second"}, http.StatusOK)
 	if got := readIdentityRow(t, env, id); got.Email != "second@local.test" || got.OIDCSub != "sub-second" {
 		t.Fatalf("identity not updated: %+v", got)
 	}
 
 	// An empty value keeps meaning "leave unchanged" here.
-	resp = sendAdmin(t, env, cred, http.MethodPatch, "/api/v1/admin/users/"+id.String(), map[string]any{"email": ""})
-	assertStatus(t, resp, http.StatusOK)
+	sendAdmin(t, env, cred, http.MethodPatch, "/api/v1/admin/users/"+id.String(),
+		map[string]any{"email": ""}, http.StatusOK)
 	if got := readIdentityRow(t, env, id); got.Email != "second@local.test" {
 		t.Fatalf("an empty email must not clear the stored one: %+v", got)
 	}
