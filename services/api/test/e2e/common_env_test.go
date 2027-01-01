@@ -35,17 +35,23 @@ import (
 	"github.com/Paca-AI/api/internal/platform/messaging"
 	"github.com/Paca-AI/api/internal/platform/storage"
 	jwttoken "github.com/Paca-AI/api/internal/platform/token"
+	"github.com/Paca-AI/api/internal/platform/wiki"
 	pgRepo "github.com/Paca-AI/api/internal/repository/postgres"
 	redisRepo "github.com/Paca-AI/api/internal/repository/redis"
+	agentsvc "github.com/Paca-AI/api/internal/service/agent"
 	apikeysvc "github.com/Paca-AI/api/internal/service/apikey"
 	attachmentsvc "github.com/Paca-AI/api/internal/service/attachment"
 	authsvc "github.com/Paca-AI/api/internal/service/auth"
+	componentsvc "github.com/Paca-AI/api/internal/service/component"
 	globalrolesvc "github.com/Paca-AI/api/internal/service/globalrole"
 	projectsvc "github.com/Paca-AI/api/internal/service/project"
 	sprintsvc "github.com/Paca-AI/api/internal/service/sprint"
 	tasksvc "github.com/Paca-AI/api/internal/service/task"
 	usersvc "github.com/Paca-AI/api/internal/service/user"
+	versionsvc "github.com/Paca-AI/api/internal/service/version"
+	wikispacesvc "github.com/Paca-AI/api/internal/service/wikispace"
 	workflowsvc "github.com/Paca-AI/api/internal/service/workflow"
+	worklogsvc "github.com/Paca-AI/api/internal/service/worklog"
 	"github.com/Paca-AI/api/internal/transport/http/handler"
 	"github.com/Paca-AI/api/internal/transport/http/router"
 )
@@ -94,6 +100,8 @@ type e2eEnv struct {
 	activitySvc    *tasksvc.ActivitySvc
 	redisClient    *redis.Client // shared Valkey client, for per-test worker/consumer wiring
 	db             *sqlx.DB      // raw connection for per-test service wiring
+	engine         http.Handler  // the router behind base, for walking its routes
+	wikiStub       *wikiStub     // the Wiki the API talks to
 }
 
 func newE2EEnv(t *testing.T) *e2eEnv {
@@ -230,6 +238,11 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		attachmentService = attachmentsvc.New(attachmentRepo, attachmentsvc.NewTaskOwnerChecker(taskRepo), storageClient, attachBucket)
 	}
 
+	wikiServer := newWikiStub(t)
+	wikiService := wikispacesvc.New(pgRepo.NewWikiRepository(db),
+		wiki.New(wikiServer.url, "wiki-test-token", ""), projectRepo, projectRepo, userRepo, log)
+	agentService := agentsvc.New(pgRepo.NewAgentRepository(db), noMembersCache{}, publisher, pgRepo.NewPluginRepository(db))
+
 	cookieCfg := handler.CookieConfig{
 		Secure:            false,
 		AccessTTL:         e2eAccessTTL,
@@ -244,6 +257,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		APIKeyAuth:           apiKeyService,
 		Authorizer:           authz.NewAuthorizer(authzStore),
 		ProjectVisibilitySvc: projectService,
+		ProjectObjects:       pgRepo.NewProjectObjectRepository(db),
 		Health:               handler.NewHealthHandler(),
 		Auth:                 handler.NewAuthHandler(authService, cookieCfg),
 		User:                 handler.NewUserHandler(userService),
@@ -255,7 +269,14 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		Attachment:           handler.NewAttachmentHandler(attachmentService),
 		APIKey:               handler.NewAPIKeyHandler(apiKeyService),
 		Workflow:             handler.NewWorkflowHandler(workflowService),
-		Log:                  log,
+		Version:              handler.NewVersionHandler(versionsvc.New(pgRepo.NewVersionRepository(db))),
+		Component:            handler.NewComponentHandler(componentsvc.New(pgRepo.NewComponentRepository(db))),
+		Worklog: handler.NewWorklogHandler(worklogsvc.New(pgRepo.NewWorklogRepository(db),
+			worklogsvc.NewTaskOwnerChecker(taskRepo))).WithMemberRepo(projectRepo),
+		Agent:        handler.NewAgentHandler(agentService, "").WithMemberRepo(projectRepo),
+		Conversation: handler.NewConversationHandler(agentService),
+		Wiki:         handler.NewWikiHandler(wikiService),
+		Log:          log,
 	})
 
 	srv := httptest.NewServer(engine)
@@ -293,6 +314,8 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		activitySvc:    activityService,
 		redisClient:    redisClient,
 		db:             db,
+		engine:         engine,
+		wikiStub:       wikiServer,
 	}
 }
 

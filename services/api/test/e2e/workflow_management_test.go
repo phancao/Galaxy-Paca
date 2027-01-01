@@ -445,8 +445,8 @@ func TestE2EWorkflowManagement_NodesAndEdges(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+token)
 		resp := mustDo(t, client, req)
 		defer func() { _ = resp.Body.Close() }()
-		assertStatus(t, resp, http.StatusBadRequest)
-		assertErrorCode(t, resp, "WORKFLOW_NODE_TASK_CROSS_PROJECT")
+		assertStatus(t, resp, http.StatusNotFound)
+		assertErrorCode(t, resp, "TASK_NOT_FOUND")
 	})
 
 	t.Run("update_node_position", func(t *testing.T) {
@@ -647,8 +647,8 @@ func TestE2EWorkflowManagement_StatusRulesAndTransitions(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+ownerToken)
 		resp := mustDo(t, ownerClient, req)
 		defer func() { _ = resp.Body.Close() }()
-		assertStatus(t, resp, http.StatusBadRequest)
-		assertErrorCode(t, resp, "WORKFLOW_STATUS_RULE_CROSS_PROJECT")
+		assertStatus(t, resp, http.StatusNotFound)
+		assertErrorCode(t, resp, "TASK_STATUS_NOT_FOUND")
 	})
 
 	t.Run("set_status_rule_cross_project_member_rejected", func(t *testing.T) {
@@ -663,8 +663,8 @@ func TestE2EWorkflowManagement_StatusRulesAndTransitions(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+ownerToken)
 		resp := mustDo(t, ownerClient, req)
 		defer func() { _ = resp.Body.Close() }()
-		assertStatus(t, resp, http.StatusBadRequest)
-		assertErrorCode(t, resp, "WORKFLOW_STATUS_RULE_CROSS_PROJECT")
+		assertStatus(t, resp, http.StatusNotFound)
+		assertErrorCode(t, resp, "PROJECT_MEMBER_NOT_FOUND")
 	})
 
 	t.Run("remove_status_rule", func(t *testing.T) {
@@ -740,8 +740,8 @@ func TestE2EWorkflowManagement_StatusRulesAndTransitions(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+ownerToken)
 		resp := mustDo(t, ownerClient, req)
 		defer func() { _ = resp.Body.Close() }()
-		assertStatus(t, resp, http.StatusBadRequest)
-		assertErrorCode(t, resp, "WORKFLOW_STATUS_TRANSITION_CROSS_PROJECT")
+		assertStatus(t, resp, http.StatusNotFound)
+		assertErrorCode(t, resp, "TASK_STATUS_NOT_FOUND")
 	})
 
 	var terminalTransitionID string

@@ -295,8 +295,8 @@ func TestE2ETaskLinkManagement_ErrorCases(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+loginToken)
 		resp := mustDo(t, loginClient, req)
 		defer func() { _ = resp.Body.Close() }()
-		// Should fail - cannot link to tasks in different projects
-		assertStatus(t, resp, http.StatusBadRequest)
+		// A task of another project is answered like a task that does not exist.
+		assertStatus(t, resp, http.StatusNotFound)
 	})
 
 	t.Run("create_duplicate_link_rejected", func(t *testing.T) {

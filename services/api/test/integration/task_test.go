@@ -748,6 +748,7 @@ func buildTaskTestRouterWithSprints(taskRepo *fakeTaskRepo, sprintRepo *fakeSpri
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 
 	return router.New(router.Deps{
+		ProjectObjects:       allProjectObjects{},
 		TokenManager:         tm,
 		Authorizer:           authz.NewAuthorizer(store),
 		ProjectVisibilitySvc: projectService,

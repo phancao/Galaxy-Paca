@@ -10,6 +10,7 @@ import (
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 
+	projectobjectdom "github.com/Paca-AI/api/internal/domain/projectobject"
 	"github.com/Paca-AI/api/internal/platform/authz"
 	jwttoken "github.com/Paca-AI/api/internal/platform/token"
 	"github.com/Paca-AI/api/internal/transport/http/handler"
@@ -24,6 +25,7 @@ type Deps struct {
 	GalaxyBearer         httpmw.GalaxyBearerAuthenticator // nil unless GALAXY_TRUSTED_ISSUER is set (ADR-038)
 	Authorizer           *authz.Authorizer
 	ProjectVisibilitySvc httpmw.ProjectVisibilityChecker
+	ProjectObjects       projectobjectdom.Repository // nil: project routes that name an object refuse every request
 	Health               *handler.HealthHandler
 	Auth                 *handler.AuthHandler
 	OIDC                 *handler.OIDCHandler         // nil unless OIDC SSO is configured (ADR-038)
@@ -186,6 +188,10 @@ func New(deps Deps) http.Handler {
 			r.Route("/projects/{projectId}", func(r chi.Router) {
 				r.Use(httpmw.OptionalAuthn(deps.TokenManager, deps.APIKeyAuth))
 				r.Use(httpmw.RequireFreshPassword())
+				// From here on every route also proves that the objects it names
+				// belong to this project (ADR-039 A2).
+				r = guardProjectObjects(r, "/projects/{projectId}",
+					httpmw.NewProjectObjectGuard(deps.ProjectObjects, deps.Authorizer))
 
 				r.With(httpmw.RequirePublicProjectOrPermissions(deps.ProjectVisibilitySvc, deps.Authorizer,
 					httpmw.PermissionGroup{Scope: httpmw.GlobalScope(), Permissions: []authz.Permission{authz.PermissionProjectsRead}},

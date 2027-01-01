@@ -198,6 +198,7 @@ func buildViewTestRouter(viewRepo *fakeViewRepoIT, sprintRepo *fakeSprintRepoIT,
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 
 	return router.New(router.Deps{
+		ProjectObjects:       allProjectObjects{},
 		TokenManager:         tm,
 		Authorizer:           authz.NewAuthorizer(store),
 		ProjectVisibilitySvc: projectService,

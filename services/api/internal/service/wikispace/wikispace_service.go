@@ -7,6 +7,7 @@ package wikispace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -292,12 +293,45 @@ func (s *Service) CreatePage(ctx context.Context, projectID, actorUserID uuid.UU
 	}, nil
 }
 
+// requirePageInSpace returns ErrPageNotFound unless recordID is a page of the
+// project's own space (ADR-039 A2). It never provisions a space: a project
+// without one has no pages.
+func (s *Service) requirePageInSpace(ctx context.Context, projectID uuid.UUID, actor wiki.Actor, recordID string) error {
+	space, err := s.repo.GetSpace(ctx, projectID)
+	if errors.Is(err, wikispacedom.ErrSpaceNotFound) {
+		return wikispacedom.ErrPageNotFound
+	}
+	if err != nil {
+		return err
+	}
+	nodes, err := s.wiki.FolderRecords(ctx, actor, space.WikiFolderID)
+	if err != nil {
+		return fmt.Errorf("wikispace: page tree: %w", err)
+	}
+	if !containsPage(nodes, recordID) {
+		return wikispacedom.ErrPageNotFound
+	}
+	return nil
+}
+
+func containsPage(nodes []wiki.NavNode, recordID string) bool {
+	for _, n := range nodes {
+		if n.ID == recordID || containsPage(n.Children, recordID) {
+			return true
+		}
+	}
+	return false
+}
+
 // RenamePage retitles a page in the project's space.
 func (s *Service) RenamePage(ctx context.Context, projectID, actorUserID uuid.UUID, recordID, title string) (*wikispacedom.PageRef, error) {
 	if !s.wiki.Enabled() {
 		return nil, wikispacedom.ErrDisabled
 	}
 	actor, _ := s.actorFor(ctx, actorUserID)
+	if err := s.requirePageInSpace(ctx, projectID, actor, recordID); err != nil {
+		return nil, err
+	}
 	rec, err := s.wiki.RenameRecord(ctx, actor, recordID, title)
 	if err != nil {
 		return nil, fmt.Errorf("wikispace: rename page: %w", err)
@@ -315,6 +349,9 @@ func (s *Service) DeletePage(ctx context.Context, projectID, actorUserID uuid.UU
 		return wikispacedom.ErrDisabled
 	}
 	actor, _ := s.actorFor(ctx, actorUserID)
+	if err := s.requirePageInSpace(ctx, projectID, actor, recordID); err != nil {
+		return err
+	}
 	if err := s.wiki.DeleteRecord(ctx, actor, recordID); err != nil {
 		return fmt.Errorf("wikispace: delete page: %w", err)
 	}

@@ -197,8 +197,7 @@ func TestE2ETaskPositionManagement(t *testing.T) {
 	sprintID := createSprintViaAPI(t, env, client, token, projID, "Sprint for Positions")
 	viewID := createViewViaAPI(t, env, client, token, projID, sprintID, "Position View", "table")
 
-	// Use a fixed task UUID (doesn't need to exist in DB for position tracking)
-	taskID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	taskID := createTaskViaAPI(t, env, client, token, projID, "moved task")
 
 	t.Run("move_task", func(t *testing.T) {
 		url := fmt.Sprintf("%s/api/v1/projects/%s/views/%s/task-positions/%s",
@@ -435,7 +434,7 @@ func TestE2EBacklogTaskPositionManagement(t *testing.T) {
 	projID := createProjectForTasksViaAPI(t, env, client, token)
 	viewID := createBacklogViewViaAPI(t, env, client, token, projID, "Backlog Position View", "table")
 
-	taskID := "cccccccc-dddd-eeee-ffff-aaaaaaaaaaaa"
+	taskID := createTaskViaAPI(t, env, client, token, projID, "moved task")
 
 	t.Run("move_task", func(t *testing.T) {
 		url := fmt.Sprintf("%s/api/v1/projects/%s/views/%s/task-positions/%s",
@@ -516,10 +515,9 @@ func TestE2EBulkTaskPositionManagement(t *testing.T) {
 	sprintID := createSprintViaAPI(t, env, client, token, projID, "Sprint for Bulk Positions")
 	viewID := createViewViaAPI(t, env, client, token, projID, sprintID, "Bulk Position View", "table")
 
-	// Fixed UUIDs — do not need to exist as actual tasks for position tracking
-	task1 := "11111111-1111-1111-1111-111111111111"
-	task2 := "22222222-2222-2222-2222-222222222222"
-	task3 := "33333333-3333-3333-3333-333333333333"
+	task1 := createTaskViaAPI(t, env, client, token, projID, "first")
+	task2 := createTaskViaAPI(t, env, client, token, projID, "second")
+	task3 := createTaskViaAPI(t, env, client, token, projID, "third")
 
 	bulkURL := fmt.Sprintf("%s/api/v1/projects/%s/views/%s/task-positions",
 		env.base, projID, viewID)
@@ -609,8 +607,8 @@ func TestE2EBulkBacklogTaskPositionManagement(t *testing.T) {
 	projID := createProjectForTasksViaAPI(t, env, client, token)
 	viewID := createBacklogViewViaAPI(t, env, client, token, projID, "Bulk Backlog View", "table")
 
-	task1 := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-	task2 := "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	task1 := createTaskViaAPI(t, env, client, token, projID, "first")
+	task2 := createTaskViaAPI(t, env, client, token, projID, "second")
 
 	bulkURL := fmt.Sprintf("%s/api/v1/projects/%s/views/%s/task-positions",
 		env.base, projID, viewID)
