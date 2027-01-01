@@ -420,6 +420,8 @@ Error codes:
 | Code | HTTP | Meaning |
 |---|---|---|
 | `USER_USERNAME_TAKEN` | 409 | Username already in use. |
+| `USER_IDENTITY_TAKEN` | 409 | `email` or `oidc_sub` already belongs to another account. |
+| `USER_IDENTITY_MANAGED_BY_DIRECTORY` | 403 | The body sets `email` or `oidc_sub` on a deployment with Vortex sign-in. See below. |
 
 ### `GET /api/v1/admin/users/:userId`
 
@@ -443,6 +445,18 @@ Request body:
   "role": "ADMIN"
 }
 ```
+
+On a deployment with Vortex sign-in (`OIDC_ISSUER` or `GALAXY_TRUSTED_ISSUER`
+set), an account's `email` and `oidc_sub` come only from Identity: the directory
+sync (`/internal/tenant-users`), the person's own first sign-in, and nothing
+else. A create or update that names either field is refused whole with `403
+USER_IDENTITY_MANAGED_BY_DIRECTORY`, whatever the credential (session, API key,
+bearer token, MCP). Change them in Vortex Admin instead. `GET
+/api/v1/auth/config` says whether the rule is on in
+`identity_managed_by_directory`.
+
+Without Vortex sign-in an admin may still set both, on create and on update; an
+empty string leaves the stored value unchanged.
 
 ### `PATCH /api/v1/admin/users/:userId/password`
 

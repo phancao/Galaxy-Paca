@@ -78,6 +78,9 @@ export interface AuthConfig {
 	 *  an older API that predates this field; callers fall back to the
 	 *  same hardcoded default the API itself uses in that case. */
 	portal_origin: string;
+	/** Account emails and Vortex IDs come only from Vortex; the API refuses
+	 *  them from anyone else. Absent on an older API. */
+	identity_managed_by_directory?: boolean;
 }
 
 export async function getAuthConfig(): Promise<AuthConfig> {
