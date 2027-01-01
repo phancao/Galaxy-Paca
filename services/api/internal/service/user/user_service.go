@@ -124,6 +124,10 @@ func (s *Service) ListGlobalPermissions(ctx context.Context, id uuid.UUID) ([]st
 // Create registers a new user with a hashed password.
 // If Role is provided, it is resolved to a RoleID via roleRepo.
 func (s *Service) Create(ctx context.Context, in userdom.CreateInput) (*userdom.User, error) {
+	if s.directoryOwnsIdentity && !in.FromDirectory && (in.Email != "" || in.OIDCSub != "") {
+		return nil, userdom.ErrIdentityManagedByDirectory
+	}
+
 	// Check username uniqueness among active users only; a soft-deleted
 	// user's username is freed up for reuse.
 	_, err := s.repo.FindByUsername(ctx, in.Username)
@@ -199,6 +203,13 @@ func (s *Service) UpdateProfile(ctx context.Context, id uuid.UUID, in userdom.Up
 // AdminUpdate applies admin-level changes to any user account.
 // If Role is provided, it is resolved to a RoleID via roleRepo.
 func (s *Service) AdminUpdate(ctx context.Context, id uuid.UUID, in userdom.AdminUpdateInput) (*userdom.User, error) {
+	// A request that so much as names one of the two fields is refused whole,
+	// before any write: dropping the field and saving the rest would tell the
+	// admin a change was made that was not.
+	if s.directoryOwnsIdentity && !in.FromDirectory && (in.Email != nil || in.OIDCSub != nil) {
+		return nil, userdom.ErrIdentityManagedByDirectory
+	}
+
 	u, err := s.repo.FindByID(ctx, id)
 	if err != nil {
 		return nil, err

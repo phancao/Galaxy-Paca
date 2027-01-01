@@ -2,12 +2,14 @@ package bootstrap
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/Paca-AI/api/internal/apierr"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
 )
 
@@ -166,7 +168,7 @@ func (u *tenantUsersHandler) create(w http.ResponseWriter, r *http.Request) {
 		FromDirectory: true,
 	})
 	if err != nil {
-		writeEnvelope(w, http.StatusConflict, nil, "CREATE_FAILED", err.Error())
+		writeEnvelope(w, http.StatusConflict, nil, conflictCode(err, "CREATE_FAILED"), err.Error())
 		return
 	}
 	writeEnvelope(w, http.StatusOK, userView(created), "", "")
@@ -200,10 +202,24 @@ func (u *tenantUsersHandler) update(w http.ResponseWriter, r *http.Request) {
 		FromDirectory: true,
 	})
 	if err != nil {
-		writeEnvelope(w, http.StatusConflict, nil, "UPDATE_FAILED", err.Error())
+		writeEnvelope(w, http.StatusConflict, nil, conflictCode(err, "UPDATE_FAILED"), err.Error())
 		return
 	}
 	writeEnvelope(w, http.StatusOK, userView(updated), "", "")
+}
+
+// conflictCode names the two conflicts the directory sync acts on with the
+// same codes the admin API uses: a taken username means "try the next one", a
+// taken identity means "skip this person". Anything else keeps fallback.
+func conflictCode(err error, fallback string) string {
+	switch {
+	case errors.Is(err, userdom.ErrUsernameTaken):
+		return string(apierr.CodeUsernameTaken)
+	case errors.Is(err, userdom.ErrIdentityTaken):
+		return string(apierr.CodeIdentityTaken)
+	default:
+		return fallback
+	}
 }
 
 func (u *tenantUsersHandler) softDelete(w http.ResponseWriter, r *http.Request) {

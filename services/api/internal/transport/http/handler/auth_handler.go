@@ -46,6 +46,9 @@ type AuthHandler struct {
 	// localLogin reports whether POST /auth/login is registered at all
 	// (ADR-058 D7: break-glass under env, never advertised as a UI path).
 	localLogin bool
+	// identityManaged reports that account emails and Vortex ids come from
+	// Identity only, so the SPA shows them read-only (SPA-18928).
+	identityManaged bool
 }
 
 // NewAuthHandler returns an AuthHandler wired to the provided auth service.
@@ -65,6 +68,14 @@ func (h *AuthHandler) WithOIDC(buttonLabel string) *AuthHandler {
 // switch, so the SPA never renders a form the API would 404.
 func (h *AuthHandler) WithLocalLogin() *AuthHandler {
 	h.localLogin = true
+	return h
+}
+
+// WithIdentityManagedByDirectory advertises that account emails and Vortex ids
+// cannot be edited in Paca. Set from the same config switch that makes the
+// user service refuse them.
+func (h *AuthHandler) WithIdentityManagedByDirectory(managed bool) *AuthHandler {
+	h.identityManaged = managed
 	return h
 }
 
@@ -93,6 +104,8 @@ func (h *AuthHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 		"dock_enabled":        h.dockSrc != "",
 		"dock_src":            h.dockSrc,
 		"portal_origin":       h.portalOrigin,
+
+		"identity_managed_by_directory": h.identityManaged,
 	})
 }
 

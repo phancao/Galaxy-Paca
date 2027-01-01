@@ -32,6 +32,9 @@ const (
 	// CodeIdentityTaken indicates the email or oidc_sub is already linked to
 	// another account (Galaxy ADR-038).
 	CodeIdentityTaken Code = "USER_IDENTITY_TAKEN"
+	// CodeIdentityManagedByDirectory indicates a request that tried to set an
+	// account's email or oidc_sub by hand where Vortex owns both (SPA-18928).
+	CodeIdentityManagedByDirectory Code = "USER_IDENTITY_MANAGED_BY_DIRECTORY"
 	// CodeForbidden represents a forbidden action.
 	CodeForbidden Code = "FORBIDDEN"
 	// CodeGlobalRoleNotFound represents a global role that was not found.
