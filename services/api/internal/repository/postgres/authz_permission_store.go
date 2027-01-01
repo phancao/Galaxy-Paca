@@ -10,6 +10,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/Paca-AI/api/internal/platform/authz"
+	"github.com/Paca-AI/api/internal/platform/database"
 )
 
 // AuthzPermissionStore resolves effective permissions from persisted roles.
@@ -39,21 +40,30 @@ func (s *AuthzPermissionStore) ListGlobalPermissions(ctx context.Context, userID
 	return collectPermissions(rows), nil
 }
 
-// ListProjectPermissions returns permissions from project role memberships for
-// the provided project.
+// ListProjectPermissions returns the permissions of the user's role in the
+// project, as a current member.
 func (s *AuthzPermissionStore) ListProjectPermissions(ctx context.Context, userID, projectID uuid.UUID) ([]authz.Permission, error) {
+	perms, err := s.currentMemberPermissions(ctx, "user_id", userID, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("authz store: list project permissions: %w", err)
+	}
+	return perms, nil
+}
+
+// currentMemberPermissions reads the role permissions of one current project
+// member. actorColumn is "user_id" or "agent_id", never caller input.
+func (s *AuthzPermissionStore) currentMemberPermissions(ctx context.Context, actorColumn string, actorID, projectID uuid.UUID) ([]authz.Permission, error) {
 	var rows []struct {
 		Permissions []byte `db:"permissions"`
 	}
 	err := s.db.SelectContext(ctx, &rows, `
 		SELECT pr.permissions
-		FROM project_roles pr
-		JOIN project_members pm ON pm.project_role_id = pr.id
-		WHERE pm.user_id = $1 AND pm.project_id = $2`, userID.String(), projectID.String())
+		FROM `+database.CurrentProjectMembers+` pm
+		JOIN project_roles pr ON pr.id = pm.project_role_id
+		WHERE pm.`+actorColumn+` = $1 AND pm.project_id = $2`, actorID.String(), projectID.String())
 	if err != nil {
-		return nil, fmt.Errorf("authz store: list project permissions: %w", err)
+		return nil, err
 	}
-
 	return collectPermissions(rows), nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	notificationdom "github.com/Paca-AI/api/internal/domain/notification"
+	"github.com/Paca-AI/api/internal/platform/database"
 )
 
 // --- sqlx model -------------------------------------------------------------
@@ -45,6 +46,12 @@ func NewNotificationRepository(db *sqlx.DB) *NotificationRepository {
 }
 
 // --- Helpers ----------------------------------------------------------------
+
+// recipientIsCurrentMember keeps only notifications of projects the recipient
+// is still a member of: the rows carry live task and project names.
+const recipientIsCurrentMember = `EXISTS (
+			SELECT 1 FROM ` + database.CurrentProjectMembers + ` rm
+			WHERE rm.project_id = n.project_id AND rm.user_id = n.recipient_user_id)`
 
 const notificationReadCols = `
 	n.id, n.recipient_user_id, n.actor_member_id, n.type,
@@ -125,7 +132,7 @@ func (r *NotificationRepository) ListForUser(ctx context.Context, userID uuid.UU
 		LEFT JOIN users u ON u.id = pm.user_id AND u.deleted_at IS NULL
 		LEFT JOIN tasks t ON t.id = n.task_id AND t.deleted_at IS NULL
 		JOIN projects p ON p.id = n.project_id
-		WHERE n.recipient_user_id = $1
+		WHERE n.recipient_user_id = $1 AND `+recipientIsCurrentMember+`
 		ORDER BY n.created_at DESC
 		LIMIT $2`, userID.String(), limit)
 	if err != nil {
@@ -143,7 +150,8 @@ func (r *NotificationRepository) ListForUser(ctx context.Context, userID uuid.UU
 func (r *NotificationRepository) UnreadCount(ctx context.Context, userID uuid.UUID) (int64, error) {
 	var count int64
 	err := r.db.GetContext(ctx, &count, `
-		SELECT COUNT(*) FROM notifications WHERE recipient_user_id = $1 AND read_at IS NULL`, userID.String())
+		SELECT COUNT(*) FROM notifications n
+		WHERE n.recipient_user_id = $1 AND n.read_at IS NULL AND `+recipientIsCurrentMember, userID.String())
 	if err != nil {
 		return 0, fmt.Errorf("notification repo: unread count: %w", err)
 	}

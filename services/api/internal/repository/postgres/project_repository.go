@@ -12,6 +12,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	projectdom "github.com/Paca-AI/api/internal/domain/project"
+	"github.com/Paca-AI/api/internal/platform/database"
 )
 
 // --- sqlx models ------------------------------------------------------------
@@ -100,16 +101,16 @@ func (r *ProjectRepository) ListAccessible(ctx context.Context, userID uuid.UUID
 	var total int64
 	if err := r.db.GetContext(ctx, &total, `
 		SELECT COUNT(*) FROM projects
-		JOIN project_members ON project_members.project_id = projects.id
-		WHERE project_members.user_id = $1 AND project_members.deleted_at IS NULL AND projects.deleted_at IS NULL`, userID.String()); err != nil {
+		JOIN `+database.CurrentProjectMembers+` pm ON pm.project_id = projects.id
+		WHERE pm.user_id = $1 AND projects.deleted_at IS NULL`, userID.String()); err != nil {
 		return nil, 0, fmt.Errorf("project repo: list accessible count: %w", err)
 	}
 
 	var records []projectRecord
 	if err := r.db.SelectContext(ctx, &records, `
 		SELECT `+projectSelectColsQualified+` FROM projects
-		JOIN project_members ON project_members.project_id = projects.id
-		WHERE project_members.user_id = $1 AND project_members.deleted_at IS NULL AND projects.deleted_at IS NULL
+		JOIN `+database.CurrentProjectMembers+` pm ON pm.project_id = projects.id
+		WHERE pm.user_id = $1 AND projects.deleted_at IS NULL
 		ORDER BY projects.created_at ASC OFFSET $2 LIMIT $3`, userID.String(), offset, limit); err != nil {
 		return nil, 0, fmt.Errorf("project repo: list accessible: %w", err)
 	}
@@ -348,7 +349,9 @@ func (r *ProjectRepository) DeleteRole(ctx context.Context, id uuid.UUID) error 
 	return nil
 }
 
-// CountMembersWithRole returns the number of active project members assigned to the role.
+// CountMembersWithRole returns the number of memberships, removed ones
+// included, that reference the role: the foreign key keeps the role from being
+// deleted while any of them exists.
 func (r *ProjectRepository) CountMembersWithRole(ctx context.Context, roleID uuid.UUID) (int64, error) {
 	var count int64
 	if err := r.db.GetContext(ctx, &count, `SELECT COUNT(*) FROM project_members WHERE project_role_id = $1`, roleID.String()); err != nil {
@@ -365,16 +368,20 @@ const projectMemberCols = `
 	COALESCE(a.name, '') AS agent_name, COALESCE(a.handle, '') AS agent_handle,
 	COALESCE(u.is_service, FALSE) AS is_service`
 
-// ListMembers returns all active (non-deleted) members of a project enriched with user and role info.
+// currentMemberSelect reads current members with user and role info. Callers
+// append their own WHERE.
+const currentMemberSelect = `
+		SELECT ` + projectMemberCols + `
+		FROM ` + database.CurrentProjectMembers + ` pm
+		LEFT JOIN users u ON u.id = pm.user_id
+		JOIN project_roles pr ON pr.id = pm.project_role_id
+		LEFT JOIN agents a ON a.id = pm.agent_id`
+
+// ListMembers returns all current members of a project enriched with user and role info.
 func (r *ProjectRepository) ListMembers(ctx context.Context, projectID uuid.UUID) ([]*projectdom.ProjectMember, error) {
 	var rows []projectMemberReadRow
-	if err := r.db.SelectContext(ctx, &rows, `
-		SELECT `+projectMemberCols+`
-		FROM project_members pm
-		LEFT JOIN users u ON u.id = pm.user_id AND u.deleted_at IS NULL
-		JOIN project_roles pr ON pr.id = pm.project_role_id
-		LEFT JOIN agents a ON a.id = pm.agent_id AND a.deleted_at IS NULL
-		WHERE pm.project_id = $1 AND pm.deleted_at IS NULL
+	if err := r.db.SelectContext(ctx, &rows, currentMemberSelect+`
+		WHERE pm.project_id = $1
 		ORDER BY COALESCE(u.username, a.handle) ASC`, projectID.String()); err != nil {
 		return nil, fmt.Errorf("project repo: list members: %w", err)
 	}
@@ -386,44 +393,30 @@ func (r *ProjectRepository) ListMembers(ctx context.Context, projectID uuid.UUID
 	return members, nil
 }
 
-// FindMember returns a single active member record for the given project + user combo.
-func (r *ProjectRepository) FindMember(ctx context.Context, projectID, userID uuid.UUID) (*projectdom.ProjectMember, error) {
+// findCurrentMember returns the one current member matching where, or
+// projectdom.ErrMemberNotFound.
+func (r *ProjectRepository) findCurrentMember(ctx context.Context, label, where string, args ...any) (*projectdom.ProjectMember, error) {
 	var row projectMemberReadRow
-	err := r.db.GetContext(ctx, &row, `
-		SELECT `+projectMemberCols+`
-		FROM project_members pm
-		LEFT JOIN users u ON u.id = pm.user_id AND u.deleted_at IS NULL
-		JOIN project_roles pr ON pr.id = pm.project_role_id
-		LEFT JOIN agents a ON a.id = pm.agent_id AND a.deleted_at IS NULL
-		WHERE pm.project_id = $1 AND pm.user_id = $2 AND pm.deleted_at IS NULL`,
-		projectID.String(), userID.String())
+	err := r.db.GetContext(ctx, &row, currentMemberSelect+` WHERE `+where, args...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, projectdom.ErrMemberNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("project repo: find member: %w", err)
+		return nil, fmt.Errorf("project repo: %s: %w", label, err)
 	}
 	return toMemberEntity(&row), nil
 }
 
+// FindMember returns a single active member record for the given project + user combo.
+func (r *ProjectRepository) FindMember(ctx context.Context, projectID, userID uuid.UUID) (*projectdom.ProjectMember, error) {
+	return r.findCurrentMember(ctx, "find member", `pm.project_id = $1 AND pm.user_id = $2`,
+		projectID.String(), userID.String())
+}
+
 // FindMemberByAgent returns a single active member record for the given project + agent combo.
 func (r *ProjectRepository) FindMemberByAgent(ctx context.Context, projectID, agentID uuid.UUID) (*projectdom.ProjectMember, error) {
-	var row projectMemberReadRow
-	err := r.db.GetContext(ctx, &row, `
-		SELECT `+projectMemberCols+`
-		FROM project_members pm
-		LEFT JOIN users u ON u.id = pm.user_id AND u.deleted_at IS NULL
-		JOIN project_roles pr ON pr.id = pm.project_role_id
-		LEFT JOIN agents a ON a.id = pm.agent_id AND a.deleted_at IS NULL
-		WHERE pm.project_id = $1 AND pm.agent_id = $2 AND pm.member_type = 'agent' AND pm.deleted_at IS NULL`,
+	return r.findCurrentMember(ctx, "find member by agent", `pm.project_id = $1 AND pm.agent_id = $2 AND pm.member_type = 'agent'`,
 		projectID.String(), agentID.String())
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, projectdom.ErrMemberNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("project repo: find member by agent: %w", err)
-	}
-	return toMemberEntity(&row), nil
 }
 
 // FindMemberByUserProject returns the active member record for a (user_id, project_id)
@@ -447,21 +440,8 @@ func (r *ProjectRepository) FindMemberByActor(ctx context.Context, projectID, ac
 // FindMemberByID returns the active member record for the given project_members.id.
 // Used by the notification service to resolve an assignee member ID to a user ID.
 func (r *ProjectRepository) FindMemberByID(ctx context.Context, memberID uuid.UUID) (*projectdom.ProjectMember, error) {
-	var row projectMemberReadRow
-	err := r.db.GetContext(ctx, &row, `
-		SELECT `+projectMemberCols+`
-		FROM project_members pm
-		LEFT JOIN users u ON u.id = pm.user_id AND u.deleted_at IS NULL
-		JOIN project_roles pr ON pr.id = pm.project_role_id
-		LEFT JOIN agents a ON a.id = pm.agent_id AND a.deleted_at IS NULL
-		WHERE pm.id = $1 AND pm.deleted_at IS NULL`, memberID.String())
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, projectdom.ErrMemberNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("project repo: find member by id: %w", err)
-	}
-	return toMemberEntity(&row), nil
+	return r.findCurrentMember(ctx, "find member by id", `pm.id = $1`,
+		memberID.String())
 }
 
 // AddMember inserts a project_members row, or restores a previously soft-deleted one.

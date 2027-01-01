@@ -55,15 +55,16 @@ from ..core.db import get_pool
 logger = logging.getLogger(__name__)
 
 # Read-only principal lookup (mirrors deploy/galaxy/notify-bridge SQL_MEMBER).
-# LEFT JOIN: an agent member has no users row worth naming; a deleted user
-# resolves to NULLs and the claim is honestly omitted.
+# Only a current member is named: a removed membership gives no row. LEFT
+# JOIN: an agent member has no users row worth naming; a deleted or disabled
+# user resolves to NULLs. Either way the claim is honestly omitted.
 _SQL_ACTOR = """
 SELECT (pm.member_type = 'agent') AS is_agent,
        u.email,
        u.oidc_sub
 FROM project_members pm
 LEFT JOIN users u ON u.id = pm.user_id AND u.deleted_at IS NULL
-WHERE pm.id = $1::uuid
+WHERE pm.id = $1::uuid AND pm.deleted_at IS NULL
 """
 
 # Identity clamps to 30..900 — ask for the ceiling (see module docstring).

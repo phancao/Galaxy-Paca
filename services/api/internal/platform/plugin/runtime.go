@@ -22,6 +22,7 @@ import (
 	plugindom "github.com/Paca-AI/api/internal/domain/plugin"
 	"github.com/Paca-AI/api/internal/events"
 	"github.com/Paca-AI/api/internal/platform/authz"
+	"github.com/Paca-AI/api/internal/platform/database"
 )
 
 // ResourceLimits controls per-plugin execution constraints.
@@ -876,7 +877,7 @@ func (r *Runtime) registerCoreFunctions(b wazero.HostModuleBuilder, _ plugindom.
 
 			rows, err := r.services.DB.QueryContext(ctx,
 				`SELECT pm.id, u.username, u.full_name, pr.role_name
-				 FROM project_members pm
+				 FROM `+database.CurrentProjectMembers+` pm
 				 JOIN users u ON u.id = pm.user_id
 				 JOIN project_roles pr ON pr.id = pm.project_role_id
 		WHERE pm.project_id = $1`, projectID)

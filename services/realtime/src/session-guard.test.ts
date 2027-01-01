@@ -304,6 +304,18 @@ describe("realtime session lifetime (SCR-VTX-627)", () => {
 		expect(disconnects).toEqual(["io server disconnect"]);
 	});
 
+	test("an account that is no longer active is disconnected at the next re-check", async () => {
+		const h = await start(100);
+		const token = makeToken("a", 600);
+		h.api.tokenStatus.set(token, 200);
+		const { disconnects } = await connect(h, token);
+
+		// The API answers 404 for an account that was deleted or disabled.
+		h.api.tokenStatus.set(token, 404);
+		await waitFor(() => disconnects.length > 0, 2000, "account disconnect");
+		expect(disconnects).toEqual(["io server disconnect"]);
+	});
+
 	test("a member removed from the project stops receiving its events", async () => {
 		const h = await start(100);
 		const token = makeToken("a", 600);
