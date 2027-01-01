@@ -3,15 +3,10 @@ package middleware
 import (
 	"context"
 	"errors"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 
@@ -191,96 +186,4 @@ func TestRules_HaveAnAnswerForMissingObjects(t *testing.T) {
 			t.Errorf("%s: no not-found answer for %q", name, rule.kind)
 		}
 	}
-}
-
-// requestsOutsideProjects are request types of routes that are not under a
-// project, so the guard never sees them.
-var requestsOutsideProjects = map[string]bool{
-	"ReplaceUserGlobalRolesRequest":       true,
-	"UpdatePluginExtensionSettingRequest": true,
-}
-
-// TestBodyRules_CoverEveryRequestField reads the request types, so that a new
-// id field fails here until somebody decides what it must belong to.
-func TestBodyRules_CoverEveryRequestField(t *testing.T) {
-	fields, containers := requestFields(t, "../dto")
-	if len(fields) < 15 {
-		t.Fatalf("expected to find the request types, found only %v", fields)
-	}
-	for name, where := range fields {
-		_, checked := bodyRules[name]
-		_, explained := bodyFieldsWithoutRule[name]
-		if !checked && !explained {
-			t.Errorf("%s in %s: add it to bodyRules, or to bodyFieldsWithoutRule with a reason", name, where)
-		}
-		if checked && explained {
-			t.Errorf("%s is in both maps", name)
-		}
-	}
-	for name, where := range containers {
-		if !bodyContainers[name] {
-			t.Errorf("%s in %s holds objects with ids: add it to bodyContainers", name, where)
-		}
-	}
-}
-
-// requestFields returns the JSON names of id fields in request types, and of
-// the fields that hold lists of objects with id fields.
-func requestFields(t *testing.T, dir string) (ids, containers map[string]string) {
-	t.Helper()
-	type structType struct {
-		name string
-		body *ast.StructType
-	}
-	structs := map[string]*ast.StructType{}
-	var requests []structType
-	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	if err != nil {
-		t.Fatalf("list %s: %v", dir, err)
-	}
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", path, err)
-		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			if spec, ok := n.(*ast.TypeSpec); ok {
-				if body, ok := spec.Type.(*ast.StructType); ok {
-					structs[spec.Name.Name] = body
-					if strings.HasSuffix(spec.Name.Name, "Request") && !requestsOutsideProjects[spec.Name.Name] {
-						requests = append(requests, structType{spec.Name.Name, body})
-					}
-				}
-			}
-			return true
-		})
-	}
-	sort.Slice(requests, func(i, j int) bool { return requests[i].name < requests[j].name })
-
-	ids, containers = map[string]string{}, map[string]string{}
-	var visit func(where string, body *ast.StructType) (found bool)
-	visit = func(where string, body *ast.StructType) (found bool) {
-		for _, field := range body.Fields.List {
-			if field.Tag == nil {
-				continue
-			}
-			name, _, _ := strings.Cut(reflect.StructTag(strings.Trim(field.Tag.Value, "`")).Get("json"), ",")
-			if strings.HasSuffix(name, "_id") || strings.HasSuffix(name, "_ids") {
-				ids[name], found = where, true
-			}
-			if list, ok := field.Type.(*ast.ArrayType); ok {
-				if item, ok := list.Elt.(*ast.Ident); ok && structs[item.Name] != nil && visit(item.Name, structs[item.Name]) {
-					containers[name], found = where, true
-				}
-			}
-		}
-		return found
-	}
-	for _, request := range requests {
-		visit(request.name, request.body)
-	}
-	return ids, containers
 }

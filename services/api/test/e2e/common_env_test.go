@@ -29,6 +29,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	userdom "github.com/Paca-AI/api/internal/domain/user"
 	"github.com/Paca-AI/api/internal/platform/authz"
 	"github.com/Paca-AI/api/internal/platform/cache"
 	"github.com/Paca-AI/api/internal/platform/database"
@@ -58,6 +59,7 @@ import (
 
 const (
 	e2eJWTSecret         = "e2e-test-secret-value-that-is-at-least-32-chars"
+	e2eAgentKey          = "paca_e2e-shared-agent-key"
 	e2eAccessTTL         = 15 * time.Minute
 	e2eRefreshTTL        = 48 * time.Hour
 	e2eRefreshSessionTTL = 24 * time.Hour
@@ -206,7 +208,10 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	viewService := sprintsvc.NewViewService(viewRepo)
 	attachmentRepo := pgRepo.NewAttachmentRepository(db)
 	apiKeyRepo := pgRepo.NewAPIKeyRepository(db)
-	apiKeyService := apikeysvc.New(apiKeyRepo)
+	// The agent key only matters to requests that present it; see agentOf.
+	apiKeyService := apikeysvc.New(apiKeyRepo).
+		WithAgentKey(e2eAgentKey, userdom.SystemActorUserID).
+		WithAgentHeaderImpersonation(true)
 	// A real (non-nil) publisher is required so that task.updated activity
 	// events actually reach StreamTaskActivities — otherwise a per-test
 	// worker.WorkflowConsumer would never observe task status changes made

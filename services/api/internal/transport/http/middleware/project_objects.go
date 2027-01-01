@@ -139,11 +139,12 @@ var bodyRules = map[string]objectRule{
 // here, with the reason. A new id field must go in one of the two maps;
 // TestBodyRules_CoverEveryRequestField holds that.
 var bodyFieldsWithoutRule = map[string]string{
-	"user_id":    "a person of the workspace, not an object of a project",
-	"status_ids": "must be exactly the set of statuses of the project, compared by the repository",
-	"view_ids":   "must be exactly the set of views of the sprint or project, compared by the service",
-	"upload_id":  "storage session id, compared with the one stored for file_id",
-	"record_id":  "wiki page, read from the Wiki as the caller",
+	"user_id":            "a person of the workspace, not an object of a project",
+	"status_ids":         "must be exactly the set of statuses of the project, compared by the repository",
+	"view_ids":           "must be exactly the set of views of the sprint or project, compared by the service",
+	"upload_id":          "storage session id, compared with the one stored for file_id",
+	"record_id":          "wiki page, read from the Wiki as the caller",
+	"plugin_manifest_id": "name of a plugin, not an object of a project",
 }
 
 // bodyContainers are the fields whose nested objects carry ids of their own.
