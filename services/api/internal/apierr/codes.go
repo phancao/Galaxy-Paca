@@ -374,6 +374,9 @@ const (
 	CodeWikiSpaceNotFound Code = "WIKI_SPACE_NOT_FOUND"
 	// CodeWikiPageNotFound indicates the page is not in the project's wiki space.
 	CodeWikiPageNotFound Code = "WIKI_PAGE_NOT_FOUND"
+	// CodeWikiIdentityRequired indicates the caller has no Vortex identity the
+	// Wiki can act as.
+	CodeWikiIdentityRequired Code = "WIKI_IDENTITY_REQUIRED"
 )
 
 // Error carries a machine-readable Code alongside a human-readable Message.

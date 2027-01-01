@@ -17,8 +17,9 @@ import (
 type wikiStub struct {
 	url string
 
-	mu      sync.Mutex
-	changed []string // "method recordID" of every page write it received
+	mu       sync.Mutex
+	changed  []string // "method recordID" of every page write it received
+	requests int      // every request it received
 }
 
 func newWikiStub(t *testing.T) *wikiStub {
@@ -36,6 +37,9 @@ func (s *wikiStub) serve(w http.ResponseWriter, r *http.Request) {
 		Title string `json:"title"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+	s.mu.Lock()
+	s.requests++
+	s.mu.Unlock()
 	page := map[string]any{"id": body.ID, "title": "page", "url": "/doc/" + body.ID}
 	var data any
 	method := strings.TrimPrefix(r.URL.Path, "/api/")
@@ -64,6 +68,12 @@ func (s *wikiStub) pageWrites() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.changed...)
+}
+
+func (s *wikiStub) requestCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
 }
 
 // noMembersCache stands in for the cached project service, which this
