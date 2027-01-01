@@ -14,6 +14,7 @@ from pydantic import SecretStr
 from .. import llm_catalog
 from ..config import settings
 from ..models.agent import AgentConfig, AgentMCPServerRow, AgentSkillRow
+from .galaxy_llm import LLMCredentials
 
 logger = logging.getLogger(__name__)
 
@@ -38,12 +39,12 @@ def load_default_skills() -> tuple[Skill, ...]:
     )
 
 
-def build_llm(agent_config: AgentConfig, api_key: str | None = None) -> LLM:
+def build_llm(agent_config: AgentConfig, credentials: LLMCredentials | None = None) -> LLM:
     """Construct an OpenHands SDK LLM instance from agent configuration.
 
-    ``api_key`` is the per-conversation platform token minted by
-    ``galaxy_llm.galaxy_llm_api_key`` — only used in GALAXY_AI_ROLE mode,
-    where it wins over every stored/override key.
+    ``credentials`` are the per-conversation platform token and headers of
+    ``galaxy_llm.galaxy_llm_credentials`` — only used in GALAXY_AI_ROLE mode,
+    where they win over every stored/override key.
     """
     provider = agent_config.llm_provider
     llm_base_url = agent_config.llm_base_url or None
@@ -57,7 +58,7 @@ def build_llm(agent_config: AgentConfig, api_key: str | None = None) -> LLM:
     # platform proxy; configuring both would be contradictory).
     if settings.galaxy_ai_role.strip():
         role = settings.galaxy_ai_role.strip()
-        key_val = api_key or settings.llm_api_key_override
+        key_val = credentials.token if credentials else settings.llm_api_key_override
         if not key_val:
             # Fail closed: without a minted act_as token the proxy would 401
             # anyway — surface the real cause instead of an upstream auth error.
@@ -77,6 +78,9 @@ def build_llm(agent_config: AgentConfig, api_key: str | None = None) -> LLM:
             model=f"openai/{role}",
             api_key=SecretStr(key_val),
             base_url=settings.galaxy_ai_proxy_url,
+            # Serialized into the sandbox with the key, so the agent-server
+            # sends them on every AI call it makes itself.
+            extra_headers=(credentials.headers or None) if credentials else None,
             stream=True,
         )
 

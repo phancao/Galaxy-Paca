@@ -111,6 +111,8 @@ class TriggerMessage:
     message: str
     actor_member_id: str | None
     repo_plugin_ids: list[str]
+    # users.id of who assigned the task, also when they are no project member.
+    actor_user_id: str | None = None
 
     @classmethod
     def from_stream_entry(cls, stream_id: str, fields: dict[str, str]) -> TriggerMessage:
@@ -128,6 +130,7 @@ class TriggerMessage:
             message=fields.get("message", ""),
             actor_member_id=fields.get("actor_member_id"),
             repo_plugin_ids=repo_plugin_ids,
+            actor_user_id=fields.get("actor_user_id") or None,
         )
 
 

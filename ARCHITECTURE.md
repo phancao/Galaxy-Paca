@@ -259,7 +259,9 @@ sandboxes. In the Galaxy overlay these are gated behind the
   `agent_handler.go:697-733`): mints a short-lived, **non-privileged** `act_as`
   token at identity `/internal/mint-service-token` (authenticated with
   `X-Service-Secret` = platform `INTERNAL_SERVICE_SECRET`), naming the
-  requesting user so usage/billing attributes to them
+  requesting user (`act_as` = their `users.oidc_sub`) and company
+  (`act_as_tenant`) so usage/billing attributes to them. An account without a
+  Vortex link gets 403
   (`galaxyai/client.go:60-95`), then calls the chat proxy. Disabled → error when
   `GALAXY_IDENTITY_URL`/secret are unset.
 - **ChatDock event trigger** (`deploy/galaxy/README.md:81-108`): the

@@ -35,10 +35,9 @@ type memberReader interface {
 
 // agentTaskTrigger creates an agent conversation when a task is assigned to an agent member.
 // note is prepended to the agent's initial prompt (see agentsvc.Service.TriggerTaskAssigned).
-// triggeredByMemberID is nil when the assignment came from the automation-workflow engine
-// rather than a human member.
+// triggeredByMemberID is nil when actorUserID is no member of the project.
 type agentTaskTrigger interface {
-	TriggerTaskAssigned(ctx context.Context, projectID, agentID, taskID uuid.UUID, triggeredByMemberID *uuid.UUID, note string) (*agentdom.AgentConversation, error)
+	TriggerTaskAssigned(ctx context.Context, projectID, agentID, taskID, actorUserID uuid.UUID, triggeredByMemberID *uuid.UUID, note string) (*agentdom.AgentConversation, error)
 }
 
 // agentActivityRecorder posts system-generated task activities.
@@ -296,7 +295,7 @@ func (c *NotificationConsumer) handle(msg redis.XMessage) {
 			} else if actorUserID != userdom.SystemActorUserID {
 				c.log.Warn("notification consumer: could not resolve actor to a project member", "id", msg.ID, "actor_user_id", actorUserID, "err", err)
 			}
-			conv, triggerErr := c.agentSvc.TriggerTaskAssigned(ctx, projectID, *member.AgentID, taskID, actorMemberID, p.agentAssignmentNote())
+			conv, triggerErr := c.agentSvc.TriggerTaskAssigned(ctx, projectID, *member.AgentID, taskID, actorUserID, actorMemberID, p.agentAssignmentNote())
 			if triggerErr != nil {
 				c.log.Error("notification consumer: TriggerTaskAssigned failed", "id", msg.ID, "err", triggerErr)
 			} else if conv != nil && c.activityRec != nil {

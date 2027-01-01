@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -16,6 +18,7 @@ import (
 	agentdom "github.com/Paca-AI/api/internal/domain/agent"
 	domainauth "github.com/Paca-AI/api/internal/domain/auth"
 	projectdom "github.com/Paca-AI/api/internal/domain/project"
+	userdom "github.com/Paca-AI/api/internal/domain/user"
 	"github.com/Paca-AI/api/internal/platform/galaxyai"
 	"github.com/Paca-AI/api/internal/transport/http/handler"
 	httpmw "github.com/Paca-AI/api/internal/transport/http/middleware"
@@ -443,7 +446,7 @@ func TestSendChatMessage_EmptyMessage_Returns400(t *testing.T) {
 // WriteTaskDescriptionWithAI one-shot tests (ADR-038): the in-app agent runtime
 // is retired, so the endpoint no longer takes an agent_id — it mints an act_as
 // token and calls the platform AI proxy. These cover the two pre-network guards
-// (feature disabled, empty context) so neither reaches the AI service.
+// (feature disabled, empty context) and whom the AI call names.
 // ---------------------------------------------------------------------------
 
 func TestWriteTaskDescriptionWithAI_NotConfigured_Returns500(t *testing.T) {
@@ -464,7 +467,7 @@ func TestWriteTaskDescriptionWithAI_EmptyContext_Returns400(t *testing.T) {
 	// A configured (Enabled) client passes the disabled-guard; an empty
 	// title+description then trips the 400 guard before any network call.
 	h := handler.NewAgentHandler(&mockAgentSvc{}, "").
-		WithGalaxyAI(galaxyai.New("http://identity.invalid", "secret", "", "paca-ai"))
+		WithGalaxyAI(galaxyai.New("http://identity.invalid", "secret", "", "paca-ai"), nil)
 	r := chi.NewRouter()
 	r.Post("/projects/{projectId}/tasks/{taskId}/write-with-ai", h.WriteTaskDescriptionWithAI)
 	projectID := uuid.New()
@@ -475,6 +478,78 @@ func TestWriteTaskDescriptionWithAI_EmptyContext_Returns400(t *testing.T) {
 		map[string]any{})
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for empty title+description, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+type fakeAIUsers map[uuid.UUID]*userdom.User
+
+func (f fakeAIUsers) FindByID(_ context.Context, id uuid.UUID) (*userdom.User, error) {
+	if u, ok := f[id]; ok {
+		return u, nil
+	}
+	return nil, userdom.ErrNotFound
+}
+
+// Reads the token the AI call really carries: the fake mint answers with the
+// claims it was asked for, and the fake /ai/v1 records what it is sent
+// (ADR-190 D12).
+func TestWriteTaskDescriptionWithAI_NamesPersonAndCompany(t *testing.T) {
+	linked, local := uuid.New(), uuid.New()
+	users := fakeAIUsers{linked: {ID: linked, OIDCSub: " vortex-sub "}, local: {ID: local}}
+
+	for _, tc := range []struct {
+		name       string
+		user       uuid.UUID
+		wantStatus int
+	}{
+		{"Vortex account", linked, http.StatusOK},
+		{"local account", local, http.StatusForbidden},
+		{"deleted account", uuid.New(), http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var aiCalls []string
+			platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/internal/mint-service-token" {
+					var body struct {
+						Sub   string            `json:"sub"`
+						Extra map[string]string `json:"extra"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					_ = json.NewEncoder(w).Encode(map[string]string{"access_token": strings.Join(
+						[]string{body.Sub, body.Extra["act_as"], body.Extra["act_as_tenant"]}, "|")})
+					return
+				}
+				aiCalls = append(aiCalls, r.URL.Path+" "+r.Header.Get("Authorization"))
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"text"}}]}`))
+			}))
+			defer platform.Close()
+
+			h := handler.NewAgentHandler(&mockAgentSvc{}, "").
+				WithGalaxyAI(galaxyai.New(platform.URL, "secret", "", ""), users)
+			r := chi.NewRouter()
+			r.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					claims := &domainauth.Claims{Tenant: "acme"}
+					claims.Subject = tc.user.String()
+					next.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), httpmw.ClaimsContextKey(), claims)))
+				})
+			})
+			r.Post("/projects/{projectId}/tasks/{taskId}/write-with-ai", h.WriteTaskDescriptionWithAI)
+
+			w := doAgentRequest(t, r, http.MethodPost,
+				"/projects/"+uuid.NewString()+"/tasks/"+uuid.NewString()+"/write-with-ai",
+				map[string]any{"title": "Something"})
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status %d, want %d: %s", w.Code, tc.wantStatus, w.Body.String())
+			}
+			var want []string
+			if tc.wantStatus == http.StatusOK {
+				want = []string{"/ai/v1/chat/completions Bearer paca-service@galaxy.internal.nexus|vortex-sub|acme"}
+			}
+			if !slices.Equal(aiCalls, want) {
+				t.Fatalf("AI calls %q, want %q", aiCalls, want)
+			}
+		})
 	}
 }
 

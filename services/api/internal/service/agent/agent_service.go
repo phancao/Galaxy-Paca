@@ -803,9 +803,11 @@ func (s *Service) gatherRepoPluginIDs(ctx context.Context) []string {
 // prepended to the agent's initial prompt as trigger.message — used by the
 // automation-workflow engine to tell the agent which status closes out its
 // step (e.g. "set the status to 'Done' when you finish"). triggeredByMemberID
-// is nil when the assignment came from the automation-workflow engine rather
-// than a human member.
-func (s *Service) TriggerTaskAssigned(ctx context.Context, projectID, agentID, taskID uuid.UUID, triggeredByMemberID *uuid.UUID, note string) (*agentdom.AgentConversation, error) {
+// is nil when actorUserID is no project member: the automation-workflow engine
+// (userdom.SystemActorUserID), or a person such as an administrator. ai-agent
+// needs actorUserID to tell the two apart when it names who its AI calls are
+// for (ADR-190 D12).
+func (s *Service) TriggerTaskAssigned(ctx context.Context, projectID, agentID, taskID, actorUserID uuid.UUID, triggeredByMemberID *uuid.UUID, note string) (*agentdom.AgentConversation, error) {
 	repoPlugins := s.gatherRepoPlugins(ctx)
 	repoPluginIDs := make([]string, 0, len(repoPlugins))
 	for _, p := range repoPlugins {
@@ -831,6 +833,7 @@ func (s *Service) TriggerTaskAssigned(ctx context.Context, projectID, agentID, t
 		"project_id":      projectID.String(),
 		"agent_id":        agentID.String(),
 		"task_id":         taskID.String(),
+		"actor_user_id":   actorUserID.String(),
 		"trigger_type":    "task_assigned",
 		"message":         note,
 		"repo_plugin_ids": strings.Join(repoPluginIDs, ","),

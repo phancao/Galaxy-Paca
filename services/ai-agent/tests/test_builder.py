@@ -5,6 +5,7 @@ from unittest.mock import patch
 import pytest
 
 from src.agent.builder import build_llm, build_mcp_config, build_skills, load_default_skills
+from src.agent.galaxy_llm import LLMCredentials
 from src.models.agent import AgentConfig, AgentMCPServerRow, AgentSkillRow
 
 # ─── Fixtures / helpers ───────────────────────────────────────────────────────
@@ -359,7 +360,7 @@ def test_galaxy_role_routes_model_and_base_url_to_platform_proxy(catalog, monkey
     config = _agent_config(
         provider="anthropic", model="claude-sonnet-4-6", base_url="https://api.anthropic.com"
     )
-    llm = build_llm(config, api_key="minted-act-as-token")
+    llm = build_llm(config, LLMCredentials(token="minted-act-as-token"))
     # model = the AI ROLE — identity resolves it via ai_role_assignments.
     assert llm.model == "openai/paca-ai"
     assert llm.base_url == "http://vortex-identity:8086/ai/v1"
@@ -375,7 +376,7 @@ def test_galaxy_role_wins_over_llm_base_url_override(catalog, monkeypatch):
         builder.settings, "galaxy_ai_proxy_url", "http://vortex-identity:8086/ai/v1"
     )
     monkeypatch.setattr(builder.settings, "llm_base_url_override", "https://other.example/v1")
-    llm = build_llm(_agent_config(), api_key="tok")
+    llm = build_llm(_agent_config(), LLMCredentials(token="tok"))
     assert llm.base_url == "http://vortex-identity:8086/ai/v1"
     assert llm.model == "openai/paca-ai"
 

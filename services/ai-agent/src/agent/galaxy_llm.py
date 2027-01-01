@@ -17,8 +17,13 @@ lumping everything under one service subject — the same contract PM uses
   ``act_as`` = triggering user (email preferred over UUID — a wall of hex
   identifies nobody on a dashboard, per the PM pattern);
   ``act_as_agent`` = the AI role (surfaces as ``agent_id`` in usage logs).
-  An absent ``act_as`` honestly says "we do not know" (agent-triggered or
-  unmapped members) and the call is billed to the service subject.
+  ``act_as_tenant`` = the company whose database this is.
+* Work no person asked for names nobody. It says which background job it is in
+  the ``X-Vortex-Background-Job`` header of every AI call, and the company in
+  ``usage_tenant`` (ADR-190 D12, SPA-18891). See ``resolve_caller``.
+* When we do not know who asked, the call says neither. Identity counts it as
+  unnamed, and refuses it once its switch names this service. It is never
+  passed off as a background job.
 * TTL: identity clamps ``ttl_seconds`` to 30..900. We ask for the max (900s)
   because the token is serialized into the sandbox once per conversation
   start (the OpenHands SDK sends the agent spec — LLM config included — to
@@ -30,7 +35,8 @@ lumping everything under one service subject — the same contract PM uses
 The principal is resolved from ``TriggerMessage.actor_member_id`` — the
 project member who assigned the task / wrote the @mention / sent the chat
 message — via ``project_members`` → ``users`` (same read-only join the
-galaxy notify-bridge uses).
+galaxy notify-bridge uses). A person who is no member of the project (an
+administrator assigning a task) comes as ``actor_user_id`` alone.
 
 A SECOND token is minted per conversation for the built-in Paca MCP server
 (``mint_paca_mcp_token``): same mint endpoint and signing key, but
@@ -46,6 +52,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import dataclass, field
 
 import httpx
 
@@ -60,12 +67,61 @@ logger = logging.getLogger(__name__)
 # user resolves to NULLs. Either way the claim is honestly omitted.
 _SQL_ACTOR = """
 SELECT (pm.member_type = 'agent') AS is_agent,
+       COALESCE(u.is_service, FALSE) AS is_service,
        u.email,
-       u.oidc_sub
+       u.oidc_sub,
+       public.paca_db_tenant() AS tenant
 FROM project_members pm
 LEFT JOIN users u ON u.id = pm.user_id AND u.deleted_at IS NULL
 WHERE pm.id = $1::uuid AND pm.deleted_at IS NULL
 """
+
+# The actor of an assignment who is no member of the project.
+_SQL_USER = """
+SELECT FALSE AS is_agent,
+       u.is_service,
+       u.email,
+       u.oidc_sub,
+       public.paca_db_tenant() AS tenant
+FROM users u
+WHERE u.id = $1::uuid AND u.deleted_at IS NULL
+"""
+
+_SQL_TENANT = "SELECT public.paca_db_tenant() AS tenant"
+
+# userdom.SystemActorUserID of the api: the workflow engine, and agents calling
+# with the shared agent key. Never a person.
+SYSTEM_ACTOR_USER_ID = "00000000-0000-0000-0000-000000000002"
+
+# database.NamelessTenant of the api: a deployment without SSO has no company.
+_NAMELESS_TENANT = "_"
+
+# Identity lets a declared job pass only when an operator listed it as
+# "paca/<job>". Renaming one means changing that list first.
+BACKGROUND_JOB_HEADER = "X-Vortex-Background-Job"
+JOB_AUTOMATED_ASSIGNMENT = "automated-assignment"
+JOB_AGENT_REQUEST = "agent-request"
+
+
+@dataclass(frozen=True)
+class Caller:
+    """For whom a conversation calls AI: a person, or a background job.
+
+    Neither is set when we do not know who asked.
+    """
+
+    act_as: str | None = None
+    tenant: str | None = None
+    job: str | None = None
+
+
+@dataclass(frozen=True)
+class LLMCredentials:
+    """What every AI call of one conversation carries."""
+
+    token: str = field(repr=False)
+    headers: dict[str, str] = field(default_factory=dict)
+
 
 # Identity clamps to 30..900 — ask for the ceiling (see module docstring).
 _TOKEN_TTL_SECONDS = 900
@@ -78,42 +134,53 @@ _TOKEN_TTL_SECONDS = 900
 _IDENTITY_MAX_TTL_SECONDS = 900
 
 
-async def _fetch_actor_row(actor_member_id: str | None):
-    """The project_members→users row for a HUMAN actor, or None.
+async def _fetch_row(sql: str, *args: str):
+    """One row, or None when there is none or the lookup errors.
 
-    None when the trigger has no actor, the actor is another agent, the
-    member row is gone, or the lookup errors — attribution must never take a
-    conversation down; the token mint itself is the fail-closed step.
+    Attribution must never take a conversation down; the token mint itself is
+    the fail-closed step.
     """
-    if not actor_member_id:
-        return None
     try:
         pool = await get_pool()
-        row = await pool.fetchrow(_SQL_ACTOR, actor_member_id)
+        return await pool.fetchrow(sql, *args)
     except Exception as exc:
-        logger.warning(
-            "act_as lookup failed for member %s — proceeding unattributed: %s",
-            actor_member_id,
-            exc,
-        )
+        logger.warning("act_as lookup failed for %s — proceeding unattributed: %s", args, exc)
         return None
-    if row is None or row["is_agent"]:
-        return None
-    return row
 
 
-async def resolve_act_as_principal(actor_member_id: str | None) -> str | None:
-    """The signed ``act_as`` value for this conversation's LLM token, or None.
+def _tenant_of(row) -> str | None:
+    tenant = row["tenant"] if row is not None else None
+    return tenant if tenant != _NAMELESS_TENANT else None
 
-    None (claim omitted, billed to the service subject) when the trigger has
-    no actor, the actor is another agent, the member row is gone, or the user
-    has neither email nor a Vortex ``oidc_sub``.
+
+async def resolve_caller(actor_member_id: str | None, actor_user_id: str | None = None) -> Caller:
+    """The person, or the background job, this conversation calls AI for.
+
+    Only an actor known to be a machine makes a background job: the system
+    actor, an agent member, a service account. A person we cannot place (row
+    gone, no Vortex link, lookup error) stays unnamed.
     """
-    row = await _fetch_actor_row(actor_member_id)
-    if row is None:
-        return None
-    # Email over UUID, matching PM (`bind_user(actor=email or user_id)`).
-    return row["email"] or row["oidc_sub"] or None
+    row = None
+    if actor_member_id:
+        row = await _fetch_row(_SQL_ACTOR, actor_member_id)
+    elif actor_user_id == SYSTEM_ACTOR_USER_ID:
+        row = await _fetch_row(_SQL_TENANT)
+        return Caller(tenant=_tenant_of(row), job=JOB_AUTOMATED_ASSIGNMENT)
+    elif actor_user_id:
+        row = await _fetch_row(_SQL_USER, actor_user_id)
+    if row is not None:
+        if row["is_agent"] or row["is_service"]:
+            return Caller(tenant=_tenant_of(row), job=JOB_AGENT_REQUEST)
+        # Email over UUID, matching PM (`bind_user(actor=email or user_id)`).
+        if act_as := row["email"] or row["oidc_sub"]:
+            return Caller(act_as=act_as, tenant=_tenant_of(row))
+    logger.warning(
+        "AI calls of this conversation name nobody: actor member=%s user=%s is no person "
+        "with a Vortex account and no known machine",
+        actor_member_id or "(none)",
+        actor_user_id or "(none)",
+    )
+    return Caller()
 
 
 async def resolve_mcp_act_as_sub(actor_member_id: str | None) -> str | None:
@@ -128,8 +195,8 @@ async def resolve_mcp_act_as_sub(actor_member_id: str | None) -> str | None:
     must be triggered by SSO users for tool write-backs — documented in
     deploy/galaxy/README.md.
     """
-    row = await _fetch_actor_row(actor_member_id)
-    if row is None:
+    row = await _fetch_row(_SQL_ACTOR, actor_member_id) if actor_member_id else None
+    if row is None or row["is_agent"]:
         return None
     return row["oidc_sub"] or None
 
@@ -183,7 +250,7 @@ def _mint_headers(service_secret: str) -> dict[str, str]:
     return headers
 
 
-async def _mint_service_token(act_as: str | None, aud: str, ttl_seconds: int) -> str:
+async def _mint_service_token(caller: Caller, aud: str, ttl_seconds: int) -> str:
     """Mint an RS256 platform token via identity's /internal/mint-service-token.
 
     Shared by the LLM token (aud=galaxy-ai) and the Paca MCP bearer token
@@ -206,8 +273,15 @@ async def _mint_service_token(act_as: str | None, aud: str, ttl_seconds: int) ->
         # nothing beyond the act_as principal's permissions).
         "act_as_agent": settings.galaxy_ai_role,
     }
-    if act_as:
-        extra["act_as"] = act_as
+    if caller.act_as:
+        extra["act_as"] = caller.act_as
+        if caller.tenant:
+            extra["act_as_tenant"] = caller.tenant
+    elif caller.job and caller.tenant:
+        # Identity signs act_as_tenant only beside a person. A job names the
+        # company in usage_tenant, which Identity keeps only for an app that
+        # proved itself (GALAXY_APP_ID) and is in MINT_USAGE_TENANT_CLIENTS.
+        extra["usage_tenant"] = caller.tenant
     url = f"{_mint_base_url()}/internal/mint-service-token"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -237,18 +311,20 @@ async def _mint_service_token(act_as: str | None, aud: str, ttl_seconds: int) ->
     if not token:
         raise RuntimeError("Platform AI token mint returned no access_token.")
     logger.info(
-        "Minted platform token (role=%s, aud=%s, act_as=%s, ttl=%ss)",
+        "Minted platform token (role=%s, aud=%s, act_as=%s, tenant=%s, job=%s, ttl=%ss)",
         settings.galaxy_ai_role,
         aud,
-        act_as or "(service)",
+        caller.act_as or "(service)",
+        caller.tenant or "-",
+        caller.job or "-",
         ttl_seconds,
     )
     return token
 
 
-async def mint_llm_token(act_as: str | None) -> str:
+async def mint_llm_token(caller: Caller) -> str:
     """Mint the RS256 bearer token this conversation's LLM calls will carry."""
-    return await _mint_service_token(act_as, aud="galaxy-ai", ttl_seconds=_TOKEN_TTL_SECONDS)
+    return await _mint_service_token(caller, aud="galaxy-ai", ttl_seconds=_TOKEN_TTL_SECONDS)
 
 
 def _mcp_token_ttl_seconds() -> int:
@@ -273,16 +349,21 @@ async def mint_paca_mcp_token(act_as_sub: str | None) -> str:
     resolve_mcp_act_as_sub) — Paca resolves principals via users.oidc_sub.
     """
     return await _mint_service_token(
-        act_as_sub, aud="paca-api", ttl_seconds=_mcp_token_ttl_seconds()
+        Caller(act_as=act_as_sub), aud="paca-api", ttl_seconds=_mcp_token_ttl_seconds()
     )
 
 
-async def galaxy_llm_api_key(actor_member_id: str | None) -> str | None:
-    """The per-conversation LLM api_key for galaxy mode, or None when off."""
+async def galaxy_llm_credentials(
+    actor_member_id: str | None, actor_user_id: str | None = None
+) -> LLMCredentials | None:
+    """The per-conversation LLM token and headers for galaxy mode, or None when off."""
     if not settings.galaxy_ai_role.strip():
         return None
-    act_as = await resolve_act_as_principal(actor_member_id)
-    return await mint_llm_token(act_as)
+    caller = await resolve_caller(actor_member_id, actor_user_id)
+    return LLMCredentials(
+        token=await mint_llm_token(caller),
+        headers={BACKGROUND_JOB_HEADER: caller.job} if caller.job else {},
+    )
 
 
 async def galaxy_mcp_bearer_token(actor_member_id: str | None) -> str | None:

@@ -7,13 +7,15 @@
 // completion — mint a short-lived, NON-privileged act_as token at the identity
 // service (authenticated with INTERNAL_SERVICE_SECRET via X-Service-Secret),
 // then call the OpenAI-compatible /ai/v1 chat proxy with that token. The token
-// names the requesting user so usage/billing attributes to them.
+// names the requesting user and their company, so usage/billing attributes to
+// them and Identity can hold the call to that company's limits (ADR-190 D12).
 package galaxyai
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -51,6 +53,23 @@ func New(identityURL, serviceSecret, proxyURL, role string) *Client {
 	}
 }
 
+// serviceSubject is the name Identity registers Paca's AI calls under, the same
+// one services/ai-agent signs with.
+const serviceSubject = "paca-service@galaxy.internal.nexus"
+
+// Caller is the person a completion is made for.
+type Caller struct {
+	// Sub is their Vortex subject (users.oidc_sub), never the Paca user id:
+	// Identity knows no such person.
+	Sub string
+	// Tenant is the code of the company they work in. Empty only in a
+	// deployment without SSO.
+	Tenant string
+}
+
+// ErrCallerUnidentified is returned for a Caller without a Vortex subject.
+var ErrCallerUnidentified = errors.New("galaxy platform AI needs a caller with a Vortex account")
+
 // ErrDisabled is returned when the platform AI is not configured.
 var ErrDisabled = fmt.Errorf("galaxy platform AI is not configured")
 
@@ -59,17 +78,26 @@ func (c *Client) Enabled() bool {
 	return c != nil && c.identityURL != "" && c.serviceSecret != "" && c.proxyURL != ""
 }
 
-// mintActAsToken mints a short-lived RS256 act_as token naming userSub. The
+// mintActAsToken mints a short-lived RS256 act_as token naming caller. The
 // identity endpoint refuses privileged roles, so a leaked secret can only mint
 // a plain, capped token (see identity internal.mint_service_token).
-func (c *Client) mintActAsToken(ctx context.Context, userSub string) (string, error) {
-	if userSub == "" {
-		userSub = "paca-write-with-ai"
+func (c *Client) mintActAsToken(ctx context.Context, caller Caller) (string, error) {
+	if caller.Sub == "" {
+		return "", ErrCallerUnidentified
+	}
+	extra := map[string]string{
+		"email":  serviceSubject,
+		"name":   "Paca",
+		"act_as": caller.Sub,
+	}
+	if caller.Tenant != "" {
+		extra["act_as_tenant"] = caller.Tenant
 	}
 	body, _ := json.Marshal(map[string]any{
-		"sub":         userSub,
+		"sub":         serviceSubject,
 		"aud":         "galaxy",
 		"ttl_seconds": 300,
+		"extra":       extra,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.identityURL+"/internal/mint-service-token", bytes.NewReader(body))
@@ -98,13 +126,13 @@ func (c *Client) mintActAsToken(ctx context.Context, userSub string) (string, er
 }
 
 // WriteDescription generates a Markdown task description from the task title
-// and its current description (either may be empty), attributed to userSub.
+// and its current description (either may be empty), attributed to caller.
 // The returned string is Markdown the caller renders/stores as it sees fit.
-func (c *Client) WriteDescription(ctx context.Context, userSub, title, currentDescription string) (string, error) {
+func (c *Client) WriteDescription(ctx context.Context, caller Caller, title, currentDescription string) (string, error) {
 	if !c.Enabled() {
 		return "", ErrDisabled
 	}
-	token, err := c.mintActAsToken(ctx, userSub)
+	token, err := c.mintActAsToken(ctx, caller)
 	if err != nil {
 		return "", err
 	}
