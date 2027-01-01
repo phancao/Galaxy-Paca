@@ -407,7 +407,8 @@ func httpStatusForCode(code apierr.Code) int {
 	case apierr.CodeUsernameTaken,
 		apierr.CodeAgentConversationBusy:
 		return http.StatusConflict
-	case apierr.CodeForbidden:
+	case apierr.CodeForbidden,
+		apierr.CodeIdentityManagedByDirectory:
 		return http.StatusForbidden
 	case apierr.CodeGlobalRoleNotFound:
 		return http.StatusNotFound
