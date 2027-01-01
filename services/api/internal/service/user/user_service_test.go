@@ -559,6 +559,8 @@ func TestCreate_CarriesIdentityAndServiceFlagIntoRepo(t *testing.T) {
 	}
 }
 
+func strPtr(s string) *string { return &s }
+
 func TestAdminUpdate_SetsIdentityViaSetterBeforeUpdate(t *testing.T) {
 	id := uuid.New()
 	calls := []string{}
@@ -583,8 +585,8 @@ func TestAdminUpdate_SetsIdentityViaSetterBeforeUpdate(t *testing.T) {
 	svc := usersvc.New(repo)
 
 	u, err := svc.AdminUpdate(context.Background(), id, userdom.AdminUpdateInput{
-		Email:   "cao@example.com",
-		OIDCSub: "sub-9",
+		Email:   strPtr("cao@example.com"),
+		OIDCSub: strPtr("sub-9"),
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -618,7 +620,7 @@ func TestAdminUpdate_IdentityConflictAbortsBeforeUpdate(t *testing.T) {
 
 	_, err := svc.AdminUpdate(context.Background(), id, userdom.AdminUpdateInput{
 		FullName: "New Name",
-		OIDCSub:  "sub-dup",
+		OIDCSub:  strPtr("sub-dup"),
 	})
 	if !errors.Is(err, userdom.ErrIdentityTaken) {
 		t.Fatalf("expected ErrIdentityTaken, got %v", err)
@@ -636,7 +638,7 @@ func TestAdminUpdate_IdentityRequiresCapableRepo(t *testing.T) {
 		},
 	})
 
-	_, err := svc.AdminUpdate(context.Background(), id, userdom.AdminUpdateInput{OIDCSub: "sub-1"})
+	_, err := svc.AdminUpdate(context.Background(), id, userdom.AdminUpdateInput{OIDCSub: strPtr("sub-1")})
 	if err == nil {
 		t.Fatal("expected an error when the repo cannot set oidc identity")
 	}

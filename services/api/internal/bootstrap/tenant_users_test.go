@@ -62,7 +62,7 @@ func (m *memUserService) UpdateProfile(context.Context, uuid.UUID, userdom.Updat
 
 func (m *memUserService) AdminUpdate(_ context.Context, id uuid.UUID, in userdom.AdminUpdateInput) (*userdom.User, error) {
 	m.updated = append(m.updated, id)
-	return &userdom.User{ID: id, Email: in.Email, OIDCSub: in.OIDCSub, FullName: in.FullName}, nil
+	return &userdom.User{ID: id, Email: *in.Email, OIDCSub: *in.OIDCSub, FullName: in.FullName}, nil
 }
 
 func (m *memUserService) ResetPassword(context.Context, uuid.UUID, string) error { return nil }

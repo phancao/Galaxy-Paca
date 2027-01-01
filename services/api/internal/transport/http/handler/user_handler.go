@@ -233,7 +233,7 @@ func (h *UserHandler) AdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if !middleware.BindJSON(w, r, &req) {
 		return
 	}
-	if req.Email != "" && !strings.Contains(req.Email, "@") {
+	if req.Email != nil && *req.Email != "" && !strings.Contains(*req.Email, "@") {
 		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, "email must be a valid address"))
 		return
 	}

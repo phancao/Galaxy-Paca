@@ -156,13 +156,14 @@ func (u *tenantUsersHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	created, err := app.userService.Create(r.Context(), userdom.CreateInput{
-		Username:  strings.TrimSpace(in.Username),
-		Password:  in.Password,
-		FullName:  in.FullName,
-		Role:      role,
-		Email:     strings.TrimSpace(in.Email),
-		OIDCSub:   strings.TrimSpace(in.OIDCSub),
-		IsService: in.IsService != nil && *in.IsService,
+		Username:      strings.TrimSpace(in.Username),
+		Password:      in.Password,
+		FullName:      in.FullName,
+		Role:          role,
+		Email:         strings.TrimSpace(in.Email),
+		OIDCSub:       strings.TrimSpace(in.OIDCSub),
+		IsService:     in.IsService != nil && *in.IsService,
+		FromDirectory: true,
 	})
 	if err != nil {
 		writeEnvelope(w, http.StatusConflict, nil, "CREATE_FAILED", err.Error())
@@ -190,11 +191,13 @@ func (u *tenantUsersHandler) update(w http.ResponseWriter, r *http.Request) {
 			"role is set via /internal/tenant-admin, not here")
 		return
 	}
+	email, sub := strings.TrimSpace(in.Email), strings.TrimSpace(in.OIDCSub)
 	updated, err := app.userService.AdminUpdate(r.Context(), id, userdom.AdminUpdateInput{
-		FullName:  in.FullName,
-		Email:     strings.TrimSpace(in.Email),
-		OIDCSub:   strings.TrimSpace(in.OIDCSub),
-		IsService: in.IsService,
+		FullName:      in.FullName,
+		Email:         &email,
+		OIDCSub:       &sub,
+		IsService:     in.IsService,
+		FromDirectory: true,
 	})
 	if err != nil {
 		writeEnvelope(w, http.StatusConflict, nil, "UPDATE_FAILED", err.Error())
