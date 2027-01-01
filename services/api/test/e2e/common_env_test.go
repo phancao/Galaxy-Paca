@@ -245,7 +245,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 
 	wikiServer := newWikiStub(t)
 	wikiService := wikispacesvc.New(pgRepo.NewWikiRepository(db),
-		wiki.New(wikiServer.url, "wiki-test-token", ""), projectRepo, projectRepo, userRepo, log)
+		wiki.New(wikiServer.url, "wiki-test-token", ""), projectRepo, projectRepo, userRepo, "e2e", log)
 	agentService := agentsvc.New(pgRepo.NewAgentRepository(db), noMembersCache{}, publisher, pgRepo.NewPluginRepository(db))
 
 	cookieCfg := handler.CookieConfig{

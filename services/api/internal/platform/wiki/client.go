@@ -6,9 +6,10 @@
 //
 // Authentication is the platform act-as pattern (the same one wiki_mcp_server
 // uses): every request carries the Paca service account's API token as the
-// bearer plus X-Galaxy-Act-As naming the end user's OIDC sub, so the Wiki
-// enforces ITS OWN permissions as that user and content lands in the user's
-// tenant team. An empty Actor runs as the plain service account.
+// bearer plus X-Galaxy-Act-As naming the end user's OIDC sub and
+// X-Galaxy-Act-As-Tenant naming the tenant they are working in, so the Wiki
+// enforces ITS OWN permissions as that user and content lands in that tenant's
+// team. An empty Actor runs as the plain service account.
 package wiki
 
 import (
@@ -55,10 +56,13 @@ func (c *Client) Enabled() bool {
 
 // Actor names the end user a call runs as (act-as). Zero value = the plain
 // service account. Sub is the Vortex OIDC subject (users.oidc_sub); the user
-// must have signed in to the Wiki at least once to be resolvable there.
+// must have signed in to the Wiki at least once to be resolvable there. Tenant
+// is the Vortex tenant code the user is working in: one person can belong to
+// several tenants, and the Wiki refuses a Sub that comes without one (ADR-058).
 type Actor struct {
-	Sub   string
-	Email string
+	Sub    string
+	Email  string
+	Tenant string
 }
 
 // PublicPageURL turns a Wiki-relative path (Folder.URL / Record.URL) into a
@@ -135,6 +139,9 @@ func (c *Client) rpc(ctx context.Context, actor Actor, method string, body any, 
 	}
 	if actor.Email != "" {
 		req.Header.Set("X-Galaxy-Act-As-Email", actor.Email)
+	}
+	if actor.Tenant != "" {
+		req.Header.Set("X-Galaxy-Act-As-Tenant", actor.Tenant)
 	}
 	res, err := c.http.Do(req)
 	if err != nil {

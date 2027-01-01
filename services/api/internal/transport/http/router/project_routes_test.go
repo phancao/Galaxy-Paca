@@ -46,7 +46,7 @@ func allHandlers() Deps {
 		Conversation: &handler.ConversationHandler{},
 		Workflow:     &handler.WorkflowHandler{},
 		Wiki: handler.NewWikiHandler(wikispacesvc.New(nil,
-			wiki.New("http://wiki.invalid", "token", ""), nil, nil, nil, nil)),
+			wiki.New("http://wiki.invalid", "token", ""), nil, nil, nil, "", nil)),
 	}
 }
 

@@ -28,23 +28,29 @@ type Service struct {
 	projects projectdom.Repository
 	members  projectdom.MemberRepository
 	users    userdom.Repository
+	tenant   string
 	log      *slog.Logger
 }
 
 // New returns a Service. A nil/disabled wiki client makes every method
 // return wikispacedom.ErrDisabled.
+//
+// tenant is the code of the tenant this Service belongs to. Authentication
+// admits only credentials of that tenant, so it is the one every caller is
+// working in; nothing in a request can name another.
 func New(
 	repo wikispacedom.Repository,
 	wikiClient *wiki.Client,
 	projects projectdom.Repository,
 	members projectdom.MemberRepository,
 	users userdom.Repository,
+	tenant string,
 	log *slog.Logger,
 ) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{repo: repo, wiki: wikiClient, projects: projects, members: members, users: users, log: log}
+	return &Service{repo: repo, wiki: wikiClient, projects: projects, members: members, users: users, tenant: tenant, log: log}
 }
 
 // Enabled reports whether the Wiki integration is configured.
@@ -86,9 +92,10 @@ func permissionFromVisibility(visibility string) (perm *string, ok bool) {
 // ErrActorUnidentified when the caller cannot be named to the Wiki: nobody, an
 // unknown user, or a user without an Identity id. An email alone is not
 // enough: the Wiki switches user only on the Identity id and would run the
-// call as the service account.
+// call as the service account. The nameless tenant of a deployment without SSO
+// has no one the Wiki could know either.
 func (s *Service) actorFor(ctx context.Context, userID uuid.UUID) (wiki.Actor, error) {
-	if userID == uuid.Nil {
+	if userID == uuid.Nil || s.tenant == "" {
 		return wiki.Actor{}, wikispacedom.ErrActorUnidentified
 	}
 	u, err := s.users.FindByID(ctx, userID)
@@ -102,7 +109,7 @@ func (s *Service) actorFor(ctx context.Context, userID uuid.UUID) (wiki.Actor, e
 	if sub == "" {
 		return wiki.Actor{}, wikispacedom.ErrActorUnidentified
 	}
-	return wiki.Actor{Sub: sub, Email: u.Email}, nil
+	return wiki.Actor{Sub: sub, Email: u.Email, Tenant: s.tenant}, nil
 }
 
 // EnsureSpace returns the project's wiki space, provisioning on first use.

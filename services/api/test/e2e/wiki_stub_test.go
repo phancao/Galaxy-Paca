@@ -40,6 +40,14 @@ func (s *wikiStub) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.requests++
 	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	// The Wiki's own rule (ADR-058): acting as a person needs their tenant.
+	if r.Header.Get("X-Galaxy-Act-As") != "" && r.Header.Get("X-Galaxy-Act-As-Tenant") == "" {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "status": 401, "error": "authentication_required",
+			"message": "TENANT_REQUIRED: act-as needs x-galaxy-act-as-tenant"})
+		return
+	}
 	page := map[string]any{"id": body.ID, "title": "page", "url": "/doc/" + body.ID}
 	var data any
 	method := strings.TrimPrefix(r.URL.Path, "/api/")
@@ -60,7 +68,6 @@ func (s *wikiStub) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		data = page
 	}
-	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "status": 200, "data": data})
 }
 
