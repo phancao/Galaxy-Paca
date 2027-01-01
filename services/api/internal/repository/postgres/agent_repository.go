@@ -12,6 +12,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	agentdom "github.com/Paca-AI/api/internal/domain/agent"
+	"github.com/Paca-AI/api/internal/platform/database"
 )
 
 // -------------------------------------------------------------------------
@@ -152,7 +153,7 @@ func (r *AgentRepository) ListAgents(ctx context.Context, projectID uuid.UUID) (
 	err := r.db.SelectContext(ctx, &rows, `
 		SELECT `+agentSelectCols+`
 		FROM agents a
-		LEFT JOIN project_members pm ON pm.agent_id = a.id AND pm.deleted_at IS NULL
+		LEFT JOIN `+database.CurrentProjectMembers+` pm ON pm.agent_id = a.id
 		WHERE a.project_id = $1 AND a.deleted_at IS NULL`, projectID.String())
 	if err != nil {
 		return nil, err
@@ -171,7 +172,7 @@ func (r *AgentRepository) FindAgentByID(ctx context.Context, id uuid.UUID) (*age
 	err := r.db.GetContext(ctx, &row, `
 		SELECT `+agentSelectCols+`
 		FROM agents a
-		LEFT JOIN project_members pm ON pm.agent_id = a.id AND pm.deleted_at IS NULL
+		LEFT JOIN `+database.CurrentProjectMembers+` pm ON pm.agent_id = a.id
 		WHERE a.id = $1 AND a.deleted_at IS NULL`, id.String())
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, agentdom.ErrAgentNotFound
@@ -205,7 +206,7 @@ func (r *AgentRepository) FindAgentByHandle(ctx context.Context, projectID uuid.
 	err := r.db.GetContext(ctx, &row, `
 		SELECT `+agentSelectCols+`
 		FROM agents a
-		LEFT JOIN project_members pm ON pm.agent_id = a.id AND pm.deleted_at IS NULL
+		LEFT JOIN `+database.CurrentProjectMembers+` pm ON pm.agent_id = a.id
 		WHERE a.project_id = $1 AND a.handle = $2 AND a.deleted_at IS NULL`,
 		projectID.String(), handle)
 	if errors.Is(err, sql.ErrNoRows) {

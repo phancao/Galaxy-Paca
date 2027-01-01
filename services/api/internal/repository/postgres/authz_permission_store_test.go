@@ -50,8 +50,14 @@ func openAuthzStoreTestDB(t *testing.T) *sqlx.DB {
 		CREATE TABLE project_members (
 			id TEXT PRIMARY KEY,
 			project_id TEXT NOT NULL,
-			user_id TEXT NOT NULL,
-			project_role_id TEXT NOT NULL
+			user_id TEXT,
+			agent_id TEXT,
+			project_role_id TEXT NOT NULL,
+			deleted_at DATETIME
+		);
+		CREATE TABLE agents (
+			id TEXT PRIMARY KEY,
+			deleted_at DATETIME
 		);`
 	if _, err := db.ExecContext(context.Background(), schema); err != nil {
 		t.Fatalf("create schema: %v", err)

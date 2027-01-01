@@ -476,7 +476,7 @@ SELECT pm.user_id::text,
        COALESCE(u.full_name, '')
 FROM project_members pm
 LEFT JOIN users u ON u.id = pm.user_id AND u.deleted_at IS NULL
-WHERE pm.id = %s::uuid
+WHERE pm.id = %s::uuid AND pm.deleted_at IS NULL
 """
 
 SQL_TASK = """

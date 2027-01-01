@@ -9,6 +9,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	projectobjectdom "github.com/Paca-AI/api/internal/domain/projectobject"
+	"github.com/Paca-AI/api/internal/platform/database"
 )
 
 // idsParam expands $1, a comma-separated list of already-parsed UUIDs.
@@ -33,7 +34,7 @@ func ownedByAgent(table string) string { return ownedByParent(table, "agents", "
 
 // projectObjectQueries takes $1 ids and $2 project id.
 var projectObjectQueries = map[projectobjectdom.Kind]string{
-	projectobjectdom.KindMember:           ownedByProject("project_members") + ` AND deleted_at IS NULL`,
+	projectobjectdom.KindMember:           ownedByProject(database.CurrentProjectMembers + " pm"),
 	projectobjectdom.KindReferencedMember: ownedByProject("project_members"),
 	projectobjectdom.KindRole:             ownedByProject("project_roles"),
 	projectobjectdom.KindAssignableRole: `SELECT count(*) FROM project_roles
