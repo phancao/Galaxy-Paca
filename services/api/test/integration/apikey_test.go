@@ -124,14 +124,15 @@ func buildAPIKeyTestRouter(apiKeyRepo *fakeAPIKeyRepo) (http.Handler, *jwttoken.
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 
 	r := router.New(router.Deps{
-		TokenManager: tm,
-		APIKeyAuth:   apiKeyService,
-		Authorizer:   authz.NewAuthorizer(nil),
-		Health:       handler.NewHealthHandler(),
-		Auth:         handler.NewAuthHandler(authService, testCookieCfg),
-		User:         handler.NewUserHandler(userService),
-		APIKey:       handler.NewAPIKeyHandler(apiKeyService),
-		Log:          log,
+		ProjectObjects: allProjectObjects{},
+		TokenManager:   tm,
+		APIKeyAuth:     apiKeyService,
+		Authorizer:     authz.NewAuthorizer(nil),
+		Health:         handler.NewHealthHandler(),
+		Auth:           handler.NewAuthHandler(authService, testCookieCfg),
+		User:           handler.NewUserHandler(userService),
+		APIKey:         handler.NewAPIKeyHandler(apiKeyService),
+		Log:            log,
 	})
 	return r, tm, userRepo
 }

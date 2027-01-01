@@ -68,13 +68,14 @@ func buildAdminTestRouter(perms []authz.Permission) http.Handler {
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 
 	return router.New(router.Deps{
-		TokenManager: tm,
-		Authorizer:   authz.NewAuthorizer(&integrationPermissionStore{globalPerms: perms}),
-		Health:       handler.NewHealthHandler(),
-		Auth:         handler.NewAuthHandler(authService, testCookieCfg),
-		User:         handler.NewUserHandler(userService),
-		GlobalRole:   handler.NewGlobalRoleHandler(&fakeGlobalRoleService{}, authz.NewAuthorizer(&integrationPermissionStore{globalPerms: perms})),
-		Log:          log,
+		ProjectObjects: allProjectObjects{},
+		TokenManager:   tm,
+		Authorizer:     authz.NewAuthorizer(&integrationPermissionStore{globalPerms: perms}),
+		Health:         handler.NewHealthHandler(),
+		Auth:           handler.NewAuthHandler(authService, testCookieCfg),
+		User:           handler.NewUserHandler(userService),
+		GlobalRole:     handler.NewGlobalRoleHandler(&fakeGlobalRoleService{}, authz.NewAuthorizer(&integrationPermissionStore{globalPerms: perms})),
+		Log:            log,
 	})
 }
 

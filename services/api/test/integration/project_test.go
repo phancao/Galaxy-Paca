@@ -441,6 +441,7 @@ func buildProjectTestRouterWithTaskRepo(repo *fakeProjectRepo, store *projectPer
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 
 	return router.New(router.Deps{
+		ProjectObjects:       allProjectObjects{},
 		TokenManager:         tm,
 		Authorizer:           authz.NewAuthorizer(store),
 		ProjectVisibilitySvc: projectService,

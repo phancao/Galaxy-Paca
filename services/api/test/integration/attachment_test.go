@@ -240,6 +240,7 @@ func buildAttachmentTestRouter(attachRepo *fakeAttachmentRepo, store *fakeStorag
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 
 	return router.New(router.Deps{
+		ProjectObjects:       allProjectObjects{},
 		TokenManager:         tm,
 		Authorizer:           authz.NewAuthorizer(permStore),
 		ProjectVisibilitySvc: projectService,

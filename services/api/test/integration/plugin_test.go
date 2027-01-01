@@ -215,14 +215,15 @@ func newPluginTestEnv(t *testing.T, adminPerms bool) *pluginTestEnv {
 	pluginHandler := handler.NewPluginHandler(svc, nil, nil)
 
 	r := router.New(router.Deps{
-		TokenManager: tm,
-		Authorizer:   authz.NewAuthorizer(permStore),
-		Health:       handler.NewHealthHandler(),
-		Auth:         handler.NewAuthHandler(authService, testCookieCfg),
-		User:         handler.NewUserHandler(userService),
-		GlobalRole:   handler.NewGlobalRoleHandler(&fakeGlobalRoleService{}, authz.NewAuthorizer(permStore)),
-		Plugin:       pluginHandler,
-		Log:          log,
+		ProjectObjects: allProjectObjects{},
+		TokenManager:   tm,
+		Authorizer:     authz.NewAuthorizer(permStore),
+		Health:         handler.NewHealthHandler(),
+		Auth:           handler.NewAuthHandler(authService, testCookieCfg),
+		User:           handler.NewUserHandler(userService),
+		GlobalRole:     handler.NewGlobalRoleHandler(&fakeGlobalRoleService{}, authz.NewAuthorizer(permStore)),
+		Plugin:         pluginHandler,
+		Log:            log,
 	})
 
 	srv := httptest.NewServer(r)

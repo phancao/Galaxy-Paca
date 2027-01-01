@@ -62,6 +62,7 @@ func buildCachedTaskRouter(t *testing.T, taskRepo *fakeTaskRepo, store *projectP
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 
 	r := router.New(router.Deps{
+		ProjectObjects:       allProjectObjects{},
 		TokenManager:         tm,
 		Authorizer:           authz.NewAuthorizer(store),
 		ProjectVisibilitySvc: projectService,

@@ -268,6 +268,8 @@ func statusAndCodeFor(err error) (int, apierr.Code) {
 		return http.StatusServiceUnavailable, apierr.CodeWikiUnavailable
 	case errors.Is(err, wikispacedom.ErrSpaceNotFound):
 		return http.StatusNotFound, apierr.CodeWikiSpaceNotFound
+	case errors.Is(err, wikispacedom.ErrPageNotFound):
+		return http.StatusNotFound, apierr.CodeWikiPageNotFound
 	case errors.Is(err, wikispacedom.ErrLinkNotFound):
 		return http.StatusNotFound, apierr.CodeWikiLinkNotFound
 	case errors.Is(err, wikispacedom.ErrVisibilityInvalid):
@@ -570,7 +572,7 @@ func httpStatusForCode(code apierr.Code) int {
 		return http.StatusBadRequest
 	case apierr.CodeWikiUnavailable:
 		return http.StatusServiceUnavailable
-	case apierr.CodeWikiLinkNotFound, apierr.CodeWikiSpaceNotFound:
+	case apierr.CodeWikiLinkNotFound, apierr.CodeWikiSpaceNotFound, apierr.CodeWikiPageNotFound:
 		return http.StatusNotFound
 	case apierr.CodePasswordChangeRequired:
 		return http.StatusForbidden

@@ -372,6 +372,8 @@ const (
 	CodeWikiLinkNotFound Code = "WIKI_LINK_NOT_FOUND"
 	// CodeWikiSpaceNotFound indicates the project has no provisioned wiki space.
 	CodeWikiSpaceNotFound Code = "WIKI_SPACE_NOT_FOUND"
+	// CodeWikiPageNotFound indicates the page is not in the project's wiki space.
+	CodeWikiPageNotFound Code = "WIKI_PAGE_NOT_FOUND"
 )
 
 // Error carries a machine-readable Code alongside a human-readable Message.
