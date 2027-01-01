@@ -5,6 +5,7 @@ This section will describe the external contracts of Paca.
 ## Contents
 
 - [http-design.md](http-design.md): REST API design, path conventions, implemented endpoints, and planned resource endpoints.
+- [project-object-checks.md](project-object-checks.md): what every project route checks before it touches a named object (generated from the router).
 
 ## Planned Coverage
 
