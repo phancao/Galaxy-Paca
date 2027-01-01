@@ -98,6 +98,14 @@ func seedProjectOwner(t *testing.T, env *e2eEnv, username string) ownerClient {
 	t.Helper()
 	const password = "ownerpass1!"
 	seedUser(t, env, username, password, username)
+	// The Wiki is only called for people it can be told about.
+	person, err := env.userRepo.FindByUsername(env.ctx, username)
+	if err != nil {
+		t.Fatalf("find %s: %v", username, err)
+	}
+	if err := env.userRepo.SetOIDCIdentity(env.ctx, person.ID, username+"@example.test", "sub-"+username); err != nil {
+		t.Fatalf("link %s to Identity: %v", username, err)
+	}
 	roleName := "PROJECT_OWNER_" + uuid.NewString()
 	if err := env.roleRepo.Create(env.ctx, &globalroledom.GlobalRole{
 		ID: uuid.New(), Name: roleName,
@@ -335,6 +343,25 @@ func requireSameAnswerAsMissing(t *testing.T, o ownerClient, method, named, miss
 	}
 }
 
+// callsWiki reports whether the route is served by the project's wiki space.
+func (r projectRoute) callsWiki() bool {
+	return strings.HasPrefix(r.pattern, projectRoutePrefix+"/wiki-space")
+}
+
+// requireWikiIdentityRefusal expects o, a caller without a Vortex identity, to
+// be refused before the Wiki is asked anything.
+func requireWikiIdentityRefusal(t *testing.T, o ownerClient, method, path string, body any) {
+	t.Helper()
+	before := o.env.wikiStub.requestCount()
+	status, answer := o.call(t, method, path, body)
+	if status != http.StatusForbidden || !strings.Contains(answer, "WIKI_IDENTITY_REQUIRED") {
+		t.Errorf("caller without identity: expected 403 WIKI_IDENTITY_REQUIRED, got %d %s", status, answer)
+	}
+	if after := o.env.wikiStub.requestCount(); after != before {
+		t.Errorf("caller without identity: %d requests reached the Wiki", after-before)
+	}
+}
+
 func TestE2EProjectObjects_RoutesRefuseObjectsOfAnotherProject(t *testing.T) {
 	env := newE2EEnv(t)
 	alice := seedProjectOwner(t, env, "alice")
@@ -374,6 +401,11 @@ func TestE2EProjectObjects_RoutesRefuseObjectsOfAnotherProject(t *testing.T) {
 				})
 				for caller, o := range callers {
 					t.Run(caller, func(t *testing.T) {
+						if caller == "agent" && foreign == "recordId" && route.callsWiki() {
+							requireWikiIdentityRefusal(t, o, route.method, named, route.body())
+							requireWikiIdentityRefusal(t, o, route.method, missing, route.body())
+							return
+						}
 						requireSameAnswerAsMissing(t, o, route.method, named, missing, route.body(), route.body())
 					})
 				}
@@ -615,6 +647,11 @@ func TestE2EProjectObjects_PublicProjectOpensOnlyItsOwnObjects(t *testing.T) {
 	open := map[string]bool{}
 	for _, route := range projectRoutes(t, env) {
 		if strings.Contains(route.pattern, "/attachments") && env.attachmentSvc == nil {
+			continue
+		}
+		if route.method == http.MethodGet && route.callsWiki() {
+			// Open by permission, but there is nobody to ask the Wiki as.
+			requireWikiIdentityRefusal(t, anonymous, route.method, route.path(own(route)), route.body())
 			continue
 		}
 		status, body := anonymous.call(t, route.method, route.path(own(route)), route.body())

@@ -39,7 +39,7 @@ func NewWikiHandler(svc wikiSpaceService) *WikiHandler {
 func (h *WikiHandler) Enabled() bool { return h != nil && h.svc != nil && h.svc.Enabled() }
 
 // actorUserID resolves the authenticated caller's user id (uuid.Nil when
-// unresolvable — the service then acts as the plain service account).
+// unresolvable — the service then refuses the call).
 func (h *WikiHandler) actorUserID(r *http.Request) uuid.UUID {
 	claims := middleware.ClaimsFrom(r)
 	if claims == nil {

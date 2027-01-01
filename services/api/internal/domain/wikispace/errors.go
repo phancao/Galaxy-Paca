@@ -13,4 +13,7 @@ var (
 	ErrDisabled = errors.New("wikispace: wiki integration disabled")
 	// ErrVisibilityInvalid indicates an unknown space visibility value.
 	ErrVisibilityInvalid = errors.New("wikispace: visibility must be private, team_read or team_write")
+	// ErrActorUnidentified indicates the caller cannot be named to the Wiki, so
+	// the Wiki is not called.
+	ErrActorUnidentified = errors.New("wikispace: the caller has no Vortex identity the Wiki can act as")
 )

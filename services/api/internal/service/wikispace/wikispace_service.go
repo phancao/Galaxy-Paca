@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -81,23 +82,37 @@ func permissionFromVisibility(visibility string) (perm *string, ok bool) {
 	}
 }
 
-// actorFor resolves a Paca user to the Wiki act-as actor. Users without an
-// OIDC identity (local accounts) act as the plain service account.
-func (s *Service) actorFor(ctx context.Context, userID uuid.UUID) (wiki.Actor, *userdom.User) {
+// actorFor resolves a Paca user to the Wiki act-as actor. It returns
+// ErrActorUnidentified when the caller cannot be named to the Wiki: nobody, an
+// unknown user, or a user without an Identity id. An email alone is not
+// enough: the Wiki switches user only on the Identity id and would run the
+// call as the service account.
+func (s *Service) actorFor(ctx context.Context, userID uuid.UUID) (wiki.Actor, error) {
 	if userID == uuid.Nil {
-		return wiki.Actor{}, nil
+		return wiki.Actor{}, wikispacedom.ErrActorUnidentified
 	}
 	u, err := s.users.FindByID(ctx, userID)
-	if err != nil || u == nil {
-		return wiki.Actor{}, nil
+	if errors.Is(err, userdom.ErrNotFound) || (err == nil && u == nil) {
+		return wiki.Actor{}, wikispacedom.ErrActorUnidentified
 	}
-	return wiki.Actor{Sub: u.OIDCSub, Email: u.Email}, u
+	if err != nil {
+		return wiki.Actor{}, fmt.Errorf("wikispace: resolve caller: %w", err)
+	}
+	sub := strings.TrimSpace(u.OIDCSub)
+	if sub == "" {
+		return wiki.Actor{}, wikispacedom.ErrActorUnidentified
+	}
+	return wiki.Actor{Sub: sub, Email: u.Email}, nil
 }
 
 // EnsureSpace returns the project's wiki space, provisioning on first use.
 func (s *Service) EnsureSpace(ctx context.Context, projectID, actorUserID uuid.UUID) (*wikispacedom.SpaceInfo, error) {
 	if !s.wiki.Enabled() {
 		return nil, wikispacedom.ErrDisabled
+	}
+	actor, err := s.actorFor(ctx, actorUserID)
+	if err != nil {
+		return nil, err
 	}
 	if existing, err := s.repo.GetSpace(ctx, projectID); err == nil {
 		info := &wikispacedom.SpaceInfo{
@@ -107,7 +122,6 @@ func (s *Service) EnsureSpace(ctx context.Context, projectID, actorUserID uuid.U
 		}
 		// Visibility is read live from the Wiki, best-effort: the surface
 		// must keep working (URL from the mapping) when the Wiki hiccups.
-		actor, _ := s.actorFor(ctx, actorUserID)
 		if folder, ferr := s.wiki.FolderInfo(ctx, actor, existing.WikiFolderID); ferr == nil {
 			info.Visibility = visibilityFromPermission(folder.Permission)
 		}
@@ -120,7 +134,6 @@ func (s *Service) EnsureSpace(ctx context.Context, projectID, actorUserID uuid.U
 	if err != nil {
 		return nil, err
 	}
-	actor, _ := s.actorFor(ctx, actorUserID)
 
 	// Open (public) projects get a team-visible read_write space; private
 	// projects get a membership-only folder mirrored from project members.
@@ -178,7 +191,10 @@ func (s *Service) SetSpaceVisibility(ctx context.Context, projectID, actorUserID
 	if err != nil {
 		return nil, err
 	}
-	actor, _ := s.actorFor(ctx, actorUserID)
+	actor, err := s.actorFor(ctx, actorUserID)
+	if err != nil {
+		return nil, err
+	}
 	folder, err := s.wiki.UpdateFolderPermission(ctx, actor, space.FolderID, perm)
 	if err != nil {
 		return nil, fmt.Errorf("wikispace: set visibility: %w", err)
@@ -229,7 +245,10 @@ func (s *Service) Tree(ctx context.Context, projectID, actorUserID uuid.UUID) (*
 	if err != nil {
 		return nil, nil, err
 	}
-	actor, _ := s.actorFor(ctx, actorUserID)
+	actor, err := s.actorFor(ctx, actorUserID)
+	if err != nil {
+		return nil, nil, err
+	}
 	nodes, err := s.wiki.FolderRecords(ctx, actor, space.FolderID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("wikispace: page tree: %w", err)
@@ -256,7 +275,10 @@ func (s *Service) Search(ctx context.Context, projectID, actorUserID uuid.UUID, 
 	if err != nil {
 		return nil, err
 	}
-	actor, _ := s.actorFor(ctx, actorUserID)
+	actor, err := s.actorFor(ctx, actorUserID)
+	if err != nil {
+		return nil, err
+	}
 	results, err := s.wiki.SearchRecords(ctx, actor, query, space.FolderID)
 	if err != nil {
 		return nil, fmt.Errorf("wikispace: search: %w", err)
@@ -281,7 +303,10 @@ func (s *Service) CreatePage(ctx context.Context, projectID, actorUserID uuid.UU
 	if err != nil {
 		return nil, err
 	}
-	actor, _ := s.actorFor(ctx, actorUserID)
+	actor, err := s.actorFor(ctx, actorUserID)
+	if err != nil {
+		return nil, err
+	}
 	rec, err := s.wiki.CreateRecord(ctx, actor, space.FolderID, title, "")
 	if err != nil {
 		return nil, fmt.Errorf("wikispace: create page: %w", err)
@@ -328,7 +353,10 @@ func (s *Service) RenamePage(ctx context.Context, projectID, actorUserID uuid.UU
 	if !s.wiki.Enabled() {
 		return nil, wikispacedom.ErrDisabled
 	}
-	actor, _ := s.actorFor(ctx, actorUserID)
+	actor, err := s.actorFor(ctx, actorUserID)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.requirePageInSpace(ctx, projectID, actor, recordID); err != nil {
 		return nil, err
 	}
@@ -348,7 +376,10 @@ func (s *Service) DeletePage(ctx context.Context, projectID, actorUserID uuid.UU
 	if !s.wiki.Enabled() {
 		return wikispacedom.ErrDisabled
 	}
-	actor, _ := s.actorFor(ctx, actorUserID)
+	actor, err := s.actorFor(ctx, actorUserID)
+	if err != nil {
+		return err
+	}
 	if err := s.requirePageInSpace(ctx, projectID, actor, recordID); err != nil {
 		return err
 	}
@@ -372,7 +403,10 @@ func (s *Service) AddTaskLink(ctx context.Context, taskID, actorUserID uuid.UUID
 	if !s.wiki.Enabled() {
 		return nil, wikispacedom.ErrDisabled
 	}
-	actor, _ := s.actorFor(ctx, actorUserID)
+	actor, err := s.actorFor(ctx, actorUserID)
+	if err != nil {
+		return nil, err
+	}
 	rec, err := s.wiki.RecordInfo(ctx, actor, wikiRecordID)
 	if err != nil {
 		return nil, fmt.Errorf("wikispace: resolve record: %w", err)
