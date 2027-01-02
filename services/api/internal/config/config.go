@@ -192,7 +192,12 @@ type ServerConfig struct {
 // AdminConfig holds the default administrator credentials seeded on first startup.
 type AdminConfig struct {
 	Username string
+	// Password (ADMIN_PASSWORD) is the primary tenant's alone (SPA-19262). It is
+	// read when that tenant is created, and never again.
 	Password string
+	// NewPassword makes a fresh random password: one for every other tenant that
+	// is created, and one each time an operator replaces a password.
+	NewPassword func() string
 }
 
 // DatabaseConfig holds the primary database connection settings.

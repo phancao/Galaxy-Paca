@@ -346,7 +346,11 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	if err := seedDefaultRoles(context.Background(), db, userRepo, globalRoleRepo, cfg.Admin.Username, log); err != nil {
 		return nil, fmt.Errorf("bootstrap: %w", err)
 	}
-	if err := seedAdmin(context.Background(), userRepo, globalRoleRepo, cfg.Admin, log); err != nil {
+	firstPassword := cfg.Admin.NewPassword
+	if tc.Code == cfg.Primary().Code {
+		firstPassword = func() string { return cfg.Admin.Password }
+	}
+	if err := seedAdmin(context.Background(), userRepo, globalRoleRepo, cfg.Admin.Username, firstPassword, log); err != nil {
 		return nil, fmt.Errorf("bootstrap: %w", err)
 	}
 	if err := seedAgentBotUser(context.Background(), userRepo, globalRoleRepo, log); err != nil {
@@ -751,8 +755,11 @@ func (a *App) Shutdown(ctx context.Context) error {
 // seedAdmin ensures the default admin account exists in the database.
 // It must be called after seedDefaultRoles so the ADMIN global role exists.
 // If the account already exists it is left unchanged.
-func seedAdmin(ctx context.Context, repo userdom.Repository, globalRoleRepo *pgRepo.GlobalRoleRepository, cfg config.AdminConfig, log *slog.Logger) error {
-	_, err := repo.FindByUsernameIncludingDeleted(ctx, cfg.Username)
+//
+// Only the hash of the password is kept: nothing logs it or writes it down. An
+// operator who needs a password they can use sets one with RotateAdminCommand.
+func seedAdmin(ctx context.Context, repo userdom.Repository, globalRoleRepo *pgRepo.GlobalRoleRepository, username string, newPassword func() string, log *slog.Logger) error {
+	_, err := repo.FindByUsernameIncludingDeleted(ctx, username)
 	if err == nil {
 		// Admin already exists — nothing to do.
 		return nil
@@ -767,7 +774,7 @@ func seedAdmin(ctx context.Context, repo userdom.Repository, globalRoleRepo *pgR
 		return fmt.Errorf("seed admin: find ADMIN role: %w", err)
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte(cfg.Password), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword()), bcrypt.DefaultCost)
 	if err != nil {
 		return fmt.Errorf("seed admin: hash password: %w", err)
 	}
@@ -775,7 +782,7 @@ func seedAdmin(ctx context.Context, repo userdom.Repository, globalRoleRepo *pgR
 	now := time.Now()
 	admin := &userdom.User{
 		ID:           uuid.New(),
-		Username:     cfg.Username,
+		Username:     username,
 		PasswordHash: string(hash),
 		FullName:     "Admin",
 		RoleID:       adminRole.ID,
@@ -798,7 +805,7 @@ func seedAdmin(ctx context.Context, repo userdom.Repository, globalRoleRepo *pgR
 		return fmt.Errorf("seed admin: assign SUPER_ADMIN: %w", err)
 	}
 
-	log.Info("admin account created", "username", cfg.Username)
+	log.Info("admin account created", "username", username)
 	return nil
 }
 

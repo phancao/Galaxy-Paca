@@ -84,6 +84,37 @@ docker compose <các tệp -f như lúc up> run --rm --no-deps --entrypoint /app
 
 Nâng cấp không tự bỏ mật khẩu cũ. Việc ấy không lấy lại được nên làm riêng, có sao lưu.
 
+### Tài khoản quản trị ban đầu (SPA-19262)
+
+Mỗi tenant có một mật khẩu quản trị ban đầu riêng:
+
+- `ADMIN_PASSWORD` chỉ dành cho tenant chính, và chỉ đọc lúc tenant ấy được tạo.
+- Mỗi tenant khác được sinh một mật khẩu ngẫu nhiên lúc tạo. Chỉ mã băm được lưu; không in ra nhật ký, không ghi ra tệp. Cần một mật khẩu dùng được thì chạy lệnh đổi bên dưới.
+- Khởi động lại không đổi mật khẩu đã có.
+- Tài khoản đã nối đăng nhập Vortex thì không có mật khẩu.
+
+Xem trước, chỉ đọc và chỉ in số của từng tenant:
+
+```bash
+docker compose <các tệp -f như lúc up> run --rm --no-deps --entrypoint /app/api api accounts rotate-admin
+```
+
+`password is ADMIN_PASSWORD` so với giá trị đang đặt trong env: bằng 0 chưa chắc là mật khẩu riêng, nếu env đã đổi sau khi tạo tenant.
+
+Đổi thật, mỗi lần một tenant, sau khi đã sao lưu CSDL và được duyệt. Thư mục nhận tệp phải có sẵn, chỉ người vận hành đọc được:
+
+```bash
+docker compose <các tệp -f như lúc up> run --rm --no-deps -v <thư mục>:/out --entrypoint /app/api api accounts rotate-admin --apply <tenant> /out
+```
+
+- `<tenant>.password`: mật khẩu mới. Cất vào kho bí mật rồi xoá tệp. Tài khoản đã nối thì không có tệp này, mật khẩu đang lưu bị bỏ.
+- `<tenant>.undo.sql`: trả lại như cũ bằng `psql -v ON_ERROR_STOP=1 -f`, trên CSDL của đúng tenant ấy. Tệp chứa mã băm cũ, giữ kín như mật khẩu. Tài khoản đã nối hay gỡ nối sau lúc đổi thì lệnh trong tệp không làm gì.
+- Hai tệp thuộc root và chỉ root đọc được, vì lệnh chạy bằng root trong container.
+- Hai tệp được ghi xong rồi tài khoản mới đổi. Đã có tệp cùng tên thì lệnh dừng, không đổi gì.
+- Phiên đang đăng nhập không bị ngắt.
+
+Đổi cho tenant chính xong thì đặt `ADMIN_PASSWORD` thành một giá trị ngẫu nhiên khác. Giá trị cũ không được dùng lại cho tenant nào.
+
 ## Plugins
 
 - `plugins/com.galaxy.analytics` — **Analytics** (ADR-038 P3.4): 4 panel agile (Sprint Progress/burndown v1, Velocity, Status Distribution, Sprint Report) — component Module Federation THẬT (không iframe, không chart lib), tự fetch REST same-origin `/api/v1` bằng session của chính user (`credentials: "include"`, phân trang tasks theo cursor `page_size=100`), tính toán client-side + cache 60s; backend cũng là stub WASM trơ. Các phép xấp xỉ "không có history" ghi rõ ở footnote UI — xem `plugins/com.galaxy.analytics/README.md`.

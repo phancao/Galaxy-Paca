@@ -94,15 +94,20 @@ func checkTenantAccounts(ctx context.Context, tc config.TenantConfig, out io.Wri
 	return nil
 }
 
-// readTenant runs fn in a read-only transaction on the tenant's database, on a
-// plain connection: the application's own one creates a database that is missing.
+// readTenant runs fn in a read-only transaction on the tenant's database.
 func readTenant(ctx context.Context, tc config.TenantConfig, fn func(tx *sql.Tx) error) error {
+	return inTenant(ctx, tc, true, fn)
+}
+
+// inTenant runs fn in one transaction on the tenant's database, on a plain
+// connection: the application's own one creates a database that is missing.
+func inTenant(ctx context.Context, tc config.TenantConfig, readOnly bool, fn func(tx *sql.Tx) error) error {
 	db, err := sql.Open("pgx", tc.DSN)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: readOnly})
 	if err != nil {
 		return err
 	}
@@ -111,5 +116,8 @@ func readTenant(ctx context.Context, tc config.TenantConfig, fn func(tx *sql.Tx)
 		database.TenantGUC, database.TenantKey(tc.Code)); err != nil {
 		return err
 	}
-	return fn(tx)
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

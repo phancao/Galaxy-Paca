@@ -37,6 +37,16 @@ func main() {
 		return
 	}
 
+	// "api accounts rotate-admin" shows what giving each tenant's first
+	// administrator a new password would do, and stops. Only with "--apply
+	// <tenant> <directory>" does it change anything, in that one tenant.
+	if len(os.Args) >= 3 && os.Args[1] == "accounts" && os.Args[2] == "rotate-admin" {
+		if err := bootstrap.RotateAdminCommand(context.Background(), cfg, os.Args[3:], os.Stdout); err != nil {
+			log.Fatalf("accounts rotate-admin: %v", err)
+		}
+		return
+	}
+
 	app, err := bootstrap.New(cfg)
 	if err != nil {
 		log.Fatalf("bootstrap: %v", err)

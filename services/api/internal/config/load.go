@@ -3,6 +3,7 @@
 package config
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -271,8 +272,9 @@ func Load() (*Config, error) {
 			SessionMaxTTL:     sessionMaxTTL,
 		},
 		Admin: AdminConfig{
-			Username: adminUser,
-			Password: adminPass,
+			Username:    adminUser,
+			Password:    adminPass,
+			NewPassword: rand.Text,
 		},
 		Storage: StorageConfig{
 			Provider:        env("STORAGE_PROVIDER", "minio"),
