@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -95,11 +96,55 @@ func TestE2E_PluginWebPartIsTheOneThatWasChecked(t *testing.T) {
 		}
 	})
 
-	t.Run("nothing once it is turned off", func(t *testing.T) {
-		path := "/admin/plugins/" + app.listed(app.token)[name].ID
-		if status, body := app.call(http.MethodPatch, path, map[string]any{"enabled": false}); status != http.StatusOK {
-			t.Fatalf("turn off: %d %s", status, body)
+	// From here on with a plugin installed into the running application.
+	const installed = "com.paca.web-installed"
+	app.placeFull(installed)
+	status, body := app.call(http.MethodPost, "/admin/plugins", map[string]any{
+		"name": installed, "version": "1.0.0", "enabled": true, "manifest": fullManifest(installed), "files_sha256": app.hashes(installed),
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("install: %d %s", status, body)
+	}
+	change := func(t *testing.T, want int, fields map[string]any) {
+		t.Helper()
+		path := "/admin/plugins/" + app.listed(app.token)[installed].ID
+		if status, body := app.call(http.MethodPatch, path, fields); status != want {
+			t.Fatalf("change %v: %d %s, want %d", fields, status, body, want)
 		}
-		expect(t, name+"/assets/remoteEntry.js", http.StatusNotFound, "")
+	}
+	const file = installed + "/assets/remoteEntry.js"
+
+	t.Run("the new files once a new version is installed", func(t *testing.T) {
+		before := expect(t, file, http.StatusOK, "export {}").header.Get("ETag")
+		writeFile(t, entry(installed), []byte("second()"))
+		expect(t, file, http.StatusOK, "export {}")
+		change(t, http.StatusOK, map[string]any{"version": "2.0.0", "files_sha256": app.hashes(installed)})
+		if after := expect(t, file, http.StatusOK, "second()").header.Get("ETag"); after == before {
+			t.Error("same ETag for other bytes")
+		}
+	})
+
+	t.Run("the running version's files after a version that does not start", func(t *testing.T) {
+		module := filepath.Join(app.wasmDir, installed, "backend.wasm")
+		working, err := os.ReadFile(module)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, module, []byte("not a module"))
+		writeFile(t, entry(installed), []byte("third()"))
+		change(t, http.StatusInternalServerError, map[string]any{"version": "3.0.0", "files_sha256": app.hashes(installed)})
+		if status, body := app.call(http.MethodGet, "/plugins/"+installed+"/hello", nil); status != http.StatusOK {
+			t.Errorf("the running version: %d %s", status, body)
+		}
+		expect(t, file, http.StatusOK, "second()")
+		writeFile(t, module, working)
+		writeFile(t, entry(installed), []byte("second()"))
+	})
+
+	t.Run("nothing while it is turned off", func(t *testing.T) {
+		change(t, http.StatusOK, map[string]any{"enabled": false})
+		expect(t, file, http.StatusNotFound, "")
+		change(t, http.StatusOK, map[string]any{"enabled": true})
+		expect(t, file, http.StatusOK, "second()")
 	})
 }

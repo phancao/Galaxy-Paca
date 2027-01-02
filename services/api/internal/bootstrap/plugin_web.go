@@ -2,7 +2,9 @@ package bootstrap
 
 import (
 	"bytes"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -39,8 +41,8 @@ func (m *tenantMux) servePluginFile(w http.ResponseWriter, r *http.Request) {
 		apps = append(apps, app)
 	}
 	apps = append(apps, m.primary)
-	for _, app := range m.byCode {
-		apps = append(apps, app)
+	for _, code := range slices.Sorted(maps.Keys(m.byCode)) {
+		apps = append(apps, m.byCode[code])
 	}
 	for _, app := range apps {
 		if app.plugins == nil {
