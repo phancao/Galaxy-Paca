@@ -30,7 +30,7 @@ from ..repositories import conversation_repository
 from . import trigger_skills
 from .builder import build_llm, build_mcp_config, build_skills, load_default_skills
 from .docker_workspace import start_sandbox, stop_sandbox
-from .galaxy_llm import galaxy_llm_api_key, galaxy_mcp_bearer_token
+from .galaxy_llm import galaxy_llm_credentials, galaxy_mcp_bearer_token
 from .prompt import build_initial_prompt, build_trigger_suffix
 from .repo_tools import make_repository_tool_specs
 
@@ -487,11 +487,15 @@ async def run_conversation(trigger: TriggerMessage, agent_config: AgentConfig) -
 
     try:
         # Galaxy platform routing (ADR-038 T3): mint a fresh act_as token per
-        # turn, naming the triggering user. None when GALAXY_AI_ROLE is off.
+        # turn, naming the triggering user and company, or the background job
+        # this is. None when GALAXY_AI_ROLE is off.
         # On resumed chat turns the SDK never re-sends the agent spec to the
         # sandbox, so the token from the conversation's FIRST turn keeps
         # authenticating its LLM calls — see galaxy_llm's TTL note.
-        llm = build_llm(agent_config, api_key=await galaxy_llm_api_key(trigger.actor_member_id))
+        llm = build_llm(
+            agent_config,
+            await galaxy_llm_credentials(trigger.actor_member_id, trigger.actor_user_id),
+        )
         # Second platform token for the built-in Paca MCP server (bearer mode):
         # act_as = the triggering user's Vortex OIDC sub, delivered into the
         # sandbox as PACA_MCP_TOKEN via the serialized MCP env (never logged).

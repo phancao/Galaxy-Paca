@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	agentdom "github.com/Paca-AI/api/internal/domain/agent"
 	projectdom "github.com/Paca-AI/api/internal/domain/project"
 	taskdom "github.com/Paca-AI/api/internal/domain/task"
+	userdom "github.com/Paca-AI/api/internal/domain/user"
 	"github.com/Paca-AI/api/internal/platform/galaxyai"
 	agentsvc "github.com/Paca-AI/api/internal/service/agent"
 	"github.com/Paca-AI/api/internal/transport/http/dto"
@@ -26,6 +28,10 @@ type agentActivityRecorder interface {
 	RecordActivity(ctx context.Context, in taskdom.RecordActivityInput) error
 }
 
+type agentUserFinder interface {
+	FindByID(ctx context.Context, id uuid.UUID) (*userdom.User, error)
+}
+
 // AgentHandler handles AI agent management endpoints.
 type AgentHandler struct {
 	svc         agentdom.Service
@@ -34,6 +40,7 @@ type AgentHandler struct {
 	activityRec agentActivityRecorder
 	memberRepo  projectdom.MemberRepository
 	galaxyAI    *galaxyai.Client
+	users       agentUserFinder
 }
 
 // NewAgentHandler returns an AgentHandler wired to the agent service.
@@ -54,8 +61,10 @@ func (h *AgentHandler) WithActivityRecorder(r agentActivityRecorder) *AgentHandl
 
 // WithGalaxyAI attaches the platform-AI client used by the one-shot
 // write-with-ai endpoint (ADR-038). Nil / disabled makes that endpoint 503.
-func (h *AgentHandler) WithGalaxyAI(c *galaxyai.Client) *AgentHandler {
+// users gives the Vortex subject of the person each call is made for.
+func (h *AgentHandler) WithGalaxyAI(c *galaxyai.Client, users agentUserFinder) *AgentHandler {
 	h.galaxyAI = c
+	h.users = users
 	return h
 }
 
@@ -718,18 +727,40 @@ func (h *AgentHandler) WriteTaskDescriptionWithAI(w http.ResponseWriter, r *http
 		return
 	}
 
-	// Attribute usage to the requesting user (claims.Subject is the Paca user
-	// id, the same subject resolveMemberID trusts). ClaimsFrom is guaranteed
-	// non-nil on authenticated routes.
-	sub := middleware.ClaimsFrom(r).Subject
-
-	text, err := h.galaxyAI.WriteDescription(r.Context(), sub, req.Title, req.Description)
+	caller, err := h.aiCaller(r)
+	if err != nil {
+		presenter.Error(w, r, err)
+		return
+	}
+	text, err := h.galaxyAI.WriteDescription(r.Context(), caller, req.Title, req.Description)
+	if errors.Is(err, galaxyai.ErrCallerUnidentified) {
+		presenter.Error(w, r, apierr.New(apierr.CodeForbidden,
+			"AI writing needs a Vortex account; sign in with Vortex and try again"))
+		return
+	}
 	if err != nil {
 		presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "AI writing failed: "+err.Error()))
 		return
 	}
 
 	presenter.OK(w, r, dto.WriteWithAIResponse{Text: text})
+}
+
+// aiCaller names the requesting user and their company to the platform AI.
+// claims.Subject is the Paca user id, which Identity does not know, so the
+// Vortex subject comes from the account. claims.Tenant is the company the
+// credential was verified for.
+func (h *AgentHandler) aiCaller(r *http.Request) (galaxyai.Caller, error) {
+	claims := middleware.ClaimsFrom(r)
+	userID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		return galaxyai.Caller{}, apierr.New(apierr.CodeBadRequest, "invalid subject claim")
+	}
+	user, err := h.users.FindByID(r.Context(), userID)
+	if err != nil {
+		return galaxyai.Caller{}, err
+	}
+	return galaxyai.Caller{Sub: strings.TrimSpace(user.OIDCSub), Tenant: claims.Tenant}, nil
 }
 
 // --- helpers ----------------------------------------------------------------

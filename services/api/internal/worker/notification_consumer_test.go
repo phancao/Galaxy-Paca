@@ -91,11 +91,13 @@ func (f *fakeMemberReader) FindMemberByUserProject(_ context.Context, userID, pr
 
 type fakeAgentTaskTrigger struct {
 	called                 bool
+	gotActorUserID         uuid.UUID
 	gotTriggeredByMemberID *uuid.UUID
 }
 
-func (f *fakeAgentTaskTrigger) TriggerTaskAssigned(_ context.Context, _, _, _ uuid.UUID, triggeredByMemberID *uuid.UUID, _ string) (*agentdom.AgentConversation, error) {
+func (f *fakeAgentTaskTrigger) TriggerTaskAssigned(_ context.Context, _, _, _, actorUserID uuid.UUID, triggeredByMemberID *uuid.UUID, _ string) (*agentdom.AgentConversation, error) {
 	f.called = true
+	f.gotActorUserID = actorUserID
 	f.gotTriggeredByMemberID = triggeredByMemberID
 	return &agentdom.AgentConversation{ID: uuid.New()}, nil
 }
@@ -156,6 +158,9 @@ func TestNotificationConsumer_WorkflowTriggeredAssignment_PassesNilMemberID(t *t
 	if agentSvc.gotTriggeredByMemberID != nil {
 		t.Fatalf("expected nil triggeredByMemberID for a system-actor-triggered assignment, got %v", *agentSvc.gotTriggeredByMemberID)
 	}
+	if agentSvc.gotActorUserID != userdom.SystemActorUserID {
+		t.Fatalf("expected the system actor to be passed on, got %v", agentSvc.gotActorUserID)
+	}
 }
 
 // TestNotificationConsumer_HumanTriggeredAssignment_PassesResolvedMemberID
@@ -194,5 +199,32 @@ func TestNotificationConsumer_HumanTriggeredAssignment_PassesResolvedMemberID(t 
 	}
 	if agentSvc.gotTriggeredByMemberID == nil || *agentSvc.gotTriggeredByMemberID != actorMemberID {
 		t.Fatalf("expected triggeredByMemberID %v, got %v", actorMemberID, agentSvc.gotTriggeredByMemberID)
+	}
+}
+
+// An administrator may assign a task in a project they are no member of. They
+// must not look like the workflow engine, or ai-agent would declare their
+// request a background job (ADR-190 D12).
+func TestNotificationConsumer_AssignmentByNonMember_PassesActorUserID(t *testing.T) {
+	agentMemberID, agentID, adminUserID := uuid.New(), uuid.New(), uuid.New()
+	memberRepo := &fakeMemberReader{
+		byID: map[uuid.UUID]*projectdom.ProjectMember{
+			agentMemberID: {ID: agentMemberID, MemberType: "agent", AgentID: &agentID},
+		},
+		byUserProject: func(_, _ uuid.UUID) (*projectdom.ProjectMember, error) {
+			return nil, projectdom.ErrMemberNotFound
+		},
+	}
+	agentSvc := &fakeAgentTaskTrigger{}
+	newTestNotificationConsumer(t, memberRepo, agentSvc).handle(agentAssignmentMessage(t, assignmentStreamPayload{
+		TaskID:              uuid.New().String(),
+		ProjectID:           uuid.New().String(),
+		NewAssigneeMemberID: agentMemberID.String(),
+		ActorUserID:         adminUserID.String(),
+	}))
+
+	if agentSvc.gotActorUserID != adminUserID || agentSvc.gotTriggeredByMemberID != nil {
+		t.Fatalf("got actor user %v, member %v; want user %v and no member",
+			agentSvc.gotActorUserID, agentSvc.gotTriggeredByMemberID, adminUserID)
 	}
 }

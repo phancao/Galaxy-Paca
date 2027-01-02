@@ -533,7 +533,7 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 			cfg.GalaxyAI.ServiceSecret,
 			cfg.GalaxyAI.ProxyURL,
 			cfg.GalaxyAI.Role,
-		))
+		), userRepo)
 	convHandler := handler.NewConversationHandler(agentService)
 	workflowHandler := handler.NewWorkflowHandler(workflowService)
 

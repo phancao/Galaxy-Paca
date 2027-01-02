@@ -22,7 +22,7 @@ func TestMintSendsServiceName(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "tok"})
 		}))
 		c := New(srv.URL, "s3cret", srv.URL+"/ai/v1", "")
-		tok, err := c.mintActAsToken(context.Background(), "u-1")
+		tok, err := c.mintActAsToken(context.Background(), Caller{Sub: "u-1"})
 		srv.Close()
 		if err != nil || tok != "tok" {
 			t.Fatalf("mint: tok=%q err=%v", tok, err)
