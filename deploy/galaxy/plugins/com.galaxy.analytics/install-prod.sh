@@ -3,8 +3,7 @@
 #
 # Prod uses named volumes (deploy/docker-compose.prod.yml):
 #   backend_plugins  -> api:/plugins            (backend.wasm + plugin.json)
-#   frontend_plugins -> api:/plugins-frontend   (same volume the gateway
-#                        serves read-only at /plugins/* from /var/www/plugins)
+#   frontend_plugins -> api:/plugins-frontend   (the api serves it at /plugins/*)
 # so unlike dev (bind mounts under plugins/local/), files are copied INTO the
 # volumes through the running api container, then the plugin is registered
 # via the admin API (which loads the stub WASM immediately — copy first!).

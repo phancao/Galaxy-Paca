@@ -27,7 +27,7 @@ const (
 	KindTask             Kind = "task of the project"
 	KindWorkflow         Kind = "workflow of the project"
 	KindAgent            Kind = "agent of the project"
-	KindConversation     Kind = "conversation of the project"
+	KindConversation     Kind = "conversation of the project, and the caller's own if it is a chat"
 )
 
 // Objects that belong to a parent object inside the project. Query.ParentID
@@ -46,7 +46,7 @@ const (
 	KindAgentMCPServer     Kind = "MCP server of the agent"
 	KindAgentSkill         Kind = "skill of the agent"
 	KindAgentEnvVar        Kind = "environment variable of the agent"
-	KindAgentChatSession   Kind = "chat session of the agent"
+	KindAgentChatSession   Kind = "chat session of the agent, owned by the caller"
 )
 
 // Looser variants for ids a write names in its body. They prove ownership only:
@@ -72,6 +72,23 @@ type Query struct {
 	ParentID uuid.UUID
 	// IDs must not contain duplicates.
 	IDs []string
+	// Caller is who is asking; required by the kinds that are OwnedByCaller and
+	// ignored by the others.
+	Caller Caller
+}
+
+// Caller is the person or agent behind a request. The zero Caller is a visitor,
+// who owns nothing.
+type Caller struct {
+	// ID is a user id, or an agent id when IsAgent is set.
+	ID      uuid.UUID
+	IsAgent bool
+}
+
+// OwnedByCaller reports whether an object of this kind may belong to one member
+// of the project. Such an object exists for that member only.
+func (k Kind) OwnedByCaller() bool {
+	return k == KindAgentChatSession || k == KindConversation
 }
 
 // Repository answers ownership queries.

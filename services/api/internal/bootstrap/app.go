@@ -90,8 +90,10 @@ type tenantApp struct {
 	handler http.Handler
 	// users / globalRoles are this tenant's OWN repositories, exposed only so
 	// the platform bootstrap route (tenant_admin.go) can appoint a tenant's
-	// first admin without opening a second connection to its database. Nothing
-	// else may reach across tenants through them.
+	// first admin without opening a second connection to its database, and so
+	// the identity webhook can close a person's account in every tenant
+	// (nexussync.EveryTenant). Nothing else may reach across tenants through
+	// them.
 	users       *pgRepo.UserRepository
 	globalRoles *pgRepo.GlobalRoleRepository
 	// userService is the SAME use-case the admin API uses, borrowed by the
@@ -99,11 +101,14 @@ type tenantApp struct {
 	// invariants rather than two that can drift.
 	userService          userdom.Service
 	oidc                 *handler.OIDCHandler
+	nexusWebhook         *handler.NexusWebhookHandler // nil when no webhook secret is set
 	publisher            *messaging.Publisher
 	activityConsumer     *worker.ActivityConsumer
 	notificationConsumer *worker.NotificationConsumer
 	pluginEventConsumer  *worker.PluginEventConsumer
 	workflowConsumer     *worker.WorkflowConsumer
+	// plugins gives the web parts of this tenant's plugins (plugin_web.go).
+	plugins pluginWebFiles
 }
 
 // New builds one dependency graph per configured tenant and puts a single
@@ -152,6 +157,16 @@ func New(cfg *config.Config) (*App, error) {
 		if a.oidc != nil {
 			a.oidc.WithPeers(peers)
 		}
+	}
+
+	// An identity event reaches the primary's webhook and is about a person, who
+	// may have an account in any tenant (SPA-18298).
+	if webhook := apps[0].nexusWebhook; webhook != nil {
+		mirrors := make([]nexussyncsvc.TenantMirror, 0, len(apps))
+		for _, a := range apps {
+			mirrors = append(mirrors, nexussyncsvc.TenantMirror{Tenant: a.code, Users: a.users})
+		}
+		webhook.WithApplier(nexussyncsvc.NewEveryTenant(mirrors[0], mirrors[1:], log))
 	}
 
 	resolver := tenantResolver{
@@ -675,10 +690,12 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 		globalRoles:          globalRoleRepo,
 		userService:          userService,
 		oidc:                 oidcHandler,
+		nexusWebhook:         nexusWebhookHandler,
 		publisher:            publisher,
 		activityConsumer:     activityConsumer,
 		notificationConsumer: notificationConsumer,
 		pluginEventConsumer:  pluginEventConsumer,
+		plugins:              pluginRuntime,
 		workflowConsumer:     workflowConsumer,
 	}, nil
 }

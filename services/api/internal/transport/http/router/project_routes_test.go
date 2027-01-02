@@ -102,6 +102,9 @@ every route under ` + "`/api/v1/projects/{projectId}`" + `:
    gets the usual 403.
 5. Copying configuration needs read permission on the source project, which
    must be in the same workspace.
+6. A chat session with an agent, and every conversation in it, belongs to the
+   member who started it. For anyone else, administrators and agents included,
+   it does not exist, and lists leave it out.
 
 A route with a parameter nobody wrote a rule for stops the service at startup.
 

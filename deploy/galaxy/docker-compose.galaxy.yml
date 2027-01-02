@@ -368,7 +368,6 @@ services:
     volumes:
       # Relative paths resolve against the FIRST compose file's dir (deploy/).
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - frontend_plugins:/var/www/plugins:ro
       - mcp_plugins:/var/www/plugins-mcp:ro
       - caddy_data:/data
       - caddy_config:/config

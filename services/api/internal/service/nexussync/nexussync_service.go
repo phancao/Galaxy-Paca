@@ -65,8 +65,14 @@ type Service struct {
 	// confirmActive reports whether the Vortex identity service still lists the
 	// given user id as active. Defaulted to confirmVortexUserActive; kept as a
 	// field so tests can stub it. Gates reactivation (ADR-040 audit #3).
-	confirmActive func(ctx context.Context, userID string) (bool, error)
+	confirmActive confirmFunc
+	// linkedOnly matches accounts by oidc_sub and never by email. Set for every
+	// tenant but the primary (EveryTenant).
+	linkedOnly bool
 }
+
+// confirmFunc reports whether identity confirms that userID may be reactivated.
+type confirmFunc func(ctx context.Context, userID string) (bool, error)
 
 // New returns a configured nexussync Service.
 func New(users UserStore, log *slog.Logger) *Service {
@@ -76,13 +82,17 @@ func New(users UserStore, log *slog.Logger) *Service {
 // ApplyUserChanged converges the local mirror on a verified user.changed
 // event: deprovision on deleted/non-active status, restore on active.
 func (s *Service) ApplyUserChanged(ctx context.Context, evt UserChanged) (Outcome, error) {
+	return s.apply(ctx, evt, s.confirmActive)
+}
+
+func (s *Service) apply(ctx context.Context, evt UserChanged, confirm confirmFunc) (Outcome, error) {
 	if evt.UserID == "" {
 		return "", fmt.Errorf("nexussync: user.changed event has no user_id")
 	}
 	if evt.Deleted || evt.Status != "active" {
 		return s.deprovision(ctx, evt)
 	}
-	return s.restore(ctx, evt)
+	return s.restore(ctx, evt, confirm)
 }
 
 // deprovision deactivates the mirrored user via the soft-delete flag —
@@ -143,7 +153,7 @@ func (s *Service) deprovision(ctx context.Context, evt UserChanged) (Outcome, er
 // §2), so clearing deleted_at is correct even if the row was deleted locally
 // in the meantime; a Paca admin who wants such a user gone must disable them
 // in Vortex.
-func (s *Service) restore(ctx context.Context, evt UserChanged) (Outcome, error) {
+func (s *Service) restore(ctx context.Context, evt UserChanged, confirm confirmFunc) (Outcome, error) {
 	u, err := s.users.FindByOIDCSubIncludingDeleted(ctx, evt.UserID)
 	if errors.Is(err, userdom.ErrNotFound) {
 		// Nothing mirrored for this subject; the user will be JIT-provisioned
@@ -163,12 +173,12 @@ func (s *Service) restore(ctx context.Context, evt UserChanged) (Outcome, error)
 	// saying "not active" settles the event: when identity could not be asked,
 	// the error goes back so the event is sent again (SPA-18269). The
 	// directory sync in Galaxy-Authz creates and deactivates, it never restores.
-	active, err := s.confirmActive(ctx, evt.UserID)
+	active, err := confirm(ctx, evt.UserID)
 	if err != nil {
 		return "", fmt.Errorf("nexussync: confirm reactivation of user %s: %w", u.ID, err)
 	}
 	if !active {
-		s.log.Info("nexussync: restore declined — identity does not report the user active",
+		s.log.Info("nexussync: restore declined — identity does not report the user active here",
 			"user_id", u.ID, "vortex_user_id", evt.UserID)
 		return OutcomeNoChange, nil
 	}
@@ -183,7 +193,7 @@ func (s *Service) restore(ctx context.Context, evt UserChanged) (Outcome, error)
 // resolve maps the event to a local active user: the oidc_sub link wins
 // (users.oidc_sub stores the Vortex user id); an active account with the
 // event's email is the fallback so users who were mirrored before being
-// SSO-linked are still deprovisioned.
+// SSO-linked are still deprovisioned. With linkedOnly there is no fallback.
 func (s *Service) resolve(ctx context.Context, evt UserChanged) (*userdom.User, error) {
 	u, err := s.users.FindByOIDCSub(ctx, evt.UserID)
 	if err == nil {
@@ -192,10 +202,14 @@ func (s *Service) resolve(ctx context.Context, evt UserChanged) (*userdom.User, 
 	if !errors.Is(err, userdom.ErrNotFound) {
 		return nil, err
 	}
-	if evt.Email == "" {
+	if evt.Email == "" || s.linkedOnly {
 		return nil, userdom.ErrNotFound
 	}
 	return s.users.FindByEmail(ctx, evt.Email)
+}
+
+func lookupVortexUser(ctx context.Context, userID string) (*vortexidentity.User, error) {
+	return vortexidentity.FromEnv().LookupUser(ctx, userID)
 }
 
 // confirmVortexUserActive is the default reactivation read-back (ADR-040 audit
@@ -207,7 +221,7 @@ func (s *Service) resolve(ctx context.Context, evt UserChanged) (*userdom.User, 
 // answer (false, nil); a missing secret, transport error or non-200 is not one
 // and returns the error.
 func confirmVortexUserActive(ctx context.Context, userID string) (bool, error) {
-	u, err := vortexidentity.FromEnv().LookupUser(ctx, userID)
+	u, err := lookupVortexUser(ctx, userID)
 	if errors.Is(err, vortexidentity.ErrUnknownUser) {
 		return false, nil
 	}

@@ -14,6 +14,9 @@ every route under `/api/v1/projects/{projectId}`:
    gets the usual 403.
 5. Copying configuration needs read permission on the source project, which
    must be in the same workspace.
+6. A chat session with an agent, and every conversation in it, belongs to the
+   member who started it. For anyone else, administrators and agents included,
+   it does not exist, and lists leave it out.
 
 A route with a parameter nobody wrote a rule for stops the service at startup.
 
@@ -50,7 +53,7 @@ A route with a parameter nobody wrote a rule for stops the service at startup.
 | `(the project itself)` | `DELETE` | — | — |
 | `(the project itself)` | `GET` | — | — |
 | `(the project itself)` | `PATCH` | — | yes |
-| `/agents/{agentId}/chat-sessions/{sessionId}/messages` | `POST` | agentId: agent of the project<br>sessionId: chat session of the agent | yes |
+| `/agents/{agentId}/chat-sessions/{sessionId}/messages` | `POST` | agentId: agent of the project<br>sessionId: chat session of the agent, owned by the caller | yes |
 | `/agents/{agentId}/chat-sessions` | `GET` | agentId: agent of the project | — |
 | `/agents/{agentId}/chat-sessions` | `POST` | agentId: agent of the project | yes |
 | `/agents/{agentId}/env-vars/{envVarId}` | `DELETE` | agentId: agent of the project<br>envVarId: environment variable of the agent | — |
@@ -74,12 +77,12 @@ A route with a parameter nobody wrote a rule for stops the service at startup.
 | `/components/{componentId}` | `PATCH` | componentId: component of the project | yes |
 | `/components` | `GET` | — | — |
 | `/components` | `POST` | — | yes |
-| `/conversations/{conversationId}/events` | `GET` | conversationId: conversation of the project | — |
-| `/conversations/{conversationId}/heartbeat` | `POST` | conversationId: conversation of the project | yes |
-| `/conversations/{conversationId}/messages` | `POST` | conversationId: conversation of the project | yes |
-| `/conversations/{conversationId}/pause` | `POST` | conversationId: conversation of the project | yes |
-| `/conversations/{conversationId}/stop` | `POST` | conversationId: conversation of the project | yes |
-| `/conversations/{conversationId}` | `GET` | conversationId: conversation of the project | — |
+| `/conversations/{conversationId}/events` | `GET` | conversationId: conversation of the project, and the caller's own if it is a chat | — |
+| `/conversations/{conversationId}/heartbeat` | `POST` | conversationId: conversation of the project, and the caller's own if it is a chat | yes |
+| `/conversations/{conversationId}/messages` | `POST` | conversationId: conversation of the project, and the caller's own if it is a chat | yes |
+| `/conversations/{conversationId}/pause` | `POST` | conversationId: conversation of the project, and the caller's own if it is a chat | yes |
+| `/conversations/{conversationId}/stop` | `POST` | conversationId: conversation of the project, and the caller's own if it is a chat | yes |
+| `/conversations/{conversationId}` | `GET` | conversationId: conversation of the project, and the caller's own if it is a chat | — |
 | `/conversations` | `GET` | — | — |
 | `/copy-config` | `POST` | — | yes |
 | `/custom-fields/{fieldId}` | `DELETE` | fieldId: custom field of the project | — |

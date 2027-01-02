@@ -266,7 +266,6 @@ services:
     volumes:
       # Caddyfile must exist alongside this docker-compose.yml.
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - frontend_plugins:/var/www/plugins:ro
       - mcp_plugins:/var/www/plugins-mcp:ro
       # Persists issued TLS certificates/keys and Caddy's autosaved config
       # across container restarts and recreations.

@@ -149,30 +149,21 @@
 		reverse_proxy realtime:3001
 	}
 
-	# -- Local plugin frontend assets -------------------------------------------
+	# -- Plugin frontend assets -------------------------------------------------
 	#
-	# Serves statically-built micro-frontend bundles for locally installed
-	# plugins. Only plugins/local/frontend is mounted here (plugins/local/backend
-	# is mounted exclusively to the API container), so WASM binaries and SQL
-	# migrations are never reachable over HTTP.
+	# Micro-frontend bundles of installed plugins. The API answers with the bytes
+	# it checked when it loaded the plugin (SPA-19088); the gateway has no access
+	# to the plugin files.
 	#
 	# Set remoteEntryUrl in each plugin's plugin.json to:
 	#   /plugins/<plugin-id>/assets/remoteEntry.js
-	handle_path /plugins/* {
-		root * /var/www/plugins
-
-		@wasm path *.wasm
-		header @wasm Content-Type "application/wasm"
-
-		# Fingerprinted chunks may cache long; the federation manifest
-		# (remoteEntry.js, stable filename) must revalidate every load or
-		# plugin updates go stale at the CDN edge for the full TTL.
-		# See the plugin_cache snippet for why this is status-matched.
-		@manifest path *remoteEntry.js
-		@chunk not path *remoteEntry.js
-		import plugin_cache @manifest "no-cache"
-		import plugin_cache @chunk "public, max-age=900, immutable"
-		file_server
+	handle /plugins/* {
+		# Two tenants may get different bytes at the same address: no shared
+		# cache may keep them, and the browser asks again each time (304 by
+		# ETag), since it may have changed workspace or the plugin been
+		# turned off. See the plugin_cache snippet for the status match.
+		import plugin_cache * "private, no-cache"
+		reverse_proxy api:8080
 	}
 
 	# -- MCP plugin bundles -------------------------------------------------------

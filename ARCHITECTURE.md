@@ -326,7 +326,8 @@ applies `user.changed`: non-active/deleted → soft-delete the mirror (cutting t
 refresh path and per-request bearer resolution); active → restore, but only for
 `oidc_sub`-linked rows and only after a read-back confirms Vortex still reports
 the user active (`handler/nexus_webhook_handler.go`,
-`service/nexussync/nexussync_service.go`). **Residual exposure:** a
+`service/nexussync/nexussync_service.go`). One event is applied to **every**
+tenant in `PACA_TENANTS`, see §10. **Residual exposure:** a
 already-issued stateless access token cannot be revoked and survives up to
 `JWT_ACCESS_TTL` (~15m) — documented tradeoff (`nexussync_service.go:96-108`).
 
@@ -364,13 +365,25 @@ again and refuses any other tenant's credential, existing account or not.
 
 `/auth/login`, `/auth/config`, `/auth/oidc/*`, `/nexus/webhook` and `/healthz`
 ignore any session the browser still holds and run in the primary; the SSO
-callback then finishes in the tenant the verified id_token names. So
+callback then finishes in the tenant the verified id_token names, and an
+identity event is applied in every tenant (next paragraph). So
 username/password login is always the primary's. `/auth/refresh` belongs to the
 tenant of the refresh cookie. WebSocket: `services/realtime` takes the user and
 the tenant from the API's answer, never from the token. A deployment without
 SSO has one nameless tenant whose sessions carry no claim; trusted-issuer
 bearer auth needs a named one, or the API refuses to start. The database layer
 (`app.tenant_id` + FORCE RLS) stands behind all of this unchanged.
+
+**Identity events reach every tenant (SPA-18298).** `user.changed` is about a
+person, and identity sends it once per deployment. The primary's webhook applies
+it to all tenant databases at once, each under its own `app.tenant_id`
+(`nexussync/every_tenant.go`). The primary keeps the email fallback for accounts
+not linked yet; the other tenants match `oidc_sub` only. They also reopen an
+account only when identity lists the person as a member of that tenant. If any
+tenant fails, the others are still done and the answer is 5xx, so identity sends
+the event again. Leaving one tenant while staying active in Vortex does not
+close the account there: the webhook does not read the event's `tenants`, and
+the reconcile job only closes people who are active in no tenant at all.
 
 Instance-per-tenant is still supported (`GATEWAY_NETWORK_ALIAS` →
 `paca-<tenant>-gateway`, `deploy/galaxy/tenant-template/`) for a tenant that

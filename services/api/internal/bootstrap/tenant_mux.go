@@ -59,6 +59,10 @@ func (m *tenantMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, pluginWebPath) {
+		m.servePluginFile(w, r)
+		return
+	}
 	app, runAs, err := m.pick(r)
 	if err != nil {
 		var apiErr *apierr.Error
