@@ -97,6 +97,13 @@ type multiTenantApp struct {
 func startMultiTenantApp(t *testing.T, extra ...map[string]string) *multiTenantApp {
 	t.Helper()
 	app, cfg := prepareMultiTenantApp(t, extra...)
+	app.run(t, cfg)
+	return app
+}
+
+// run serves the application until the test ends.
+func (app *multiTenantApp) run(t *testing.T, cfg *config.Config) {
+	t.Helper()
 	api, err := bootstrap.New(cfg)
 	if err != nil {
 		t.Fatalf("start the application: %v", err)
@@ -106,7 +113,6 @@ func startMultiTenantApp(t *testing.T, extra ...map[string]string) *multiTenantA
 	// one after the other, and nothing here depends on them.
 	t.Cleanup(func() { go func() { _ = api.Shutdown(context.Background()) }() })
 	app.waitReady(t)
-	return app
 }
 
 // prepareMultiTenantApp makes three empty databases and the configuration, and

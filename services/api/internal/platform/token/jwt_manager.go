@@ -2,6 +2,7 @@
 package jwttoken
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -17,6 +18,13 @@ type Manager struct {
 	accessTTL  time.Duration
 	refreshTTL time.Duration
 	tenant     string
+	endings    SessionEndings
+}
+
+// SessionEndings tells when the sessions of an account were all ended, or the
+// zero time if they never were.
+type SessionEndings interface {
+	SessionsEndedAt(ctx context.Context, subject string) (time.Time, error)
 }
 
 // New returns a Manager configured with the given secret and token lifetimes.
@@ -46,12 +54,26 @@ func (m *Manager) ForTenant(tenant string) *Manager {
 	return &c
 }
 
+// WithSessionEndings returns a copy of the Manager whose Admit refuses the
+// sessions that were ended.
+func (m *Manager) WithSessionEndings(e SessionEndings) *Manager {
+	c := *m
+	c.endings = e
+	return &c
+}
+
 // Tenant reports which tenant this Manager signs and accepts tokens for.
 func (m *Manager) Tenant() string { return m.tenant }
 
 // IssueAccess creates a signed access token for the given claims subject.
 func (m *Manager) IssueAccess(sub, username, role, familyID string, mustChangePassword bool) (string, error) {
 	return m.sign(sub, username, role, familyID, m.accessTTL, "access", false, mustChangePassword, nil)
+}
+
+// IssueAccessSince is IssueAccess for a session that began at signedInAt, which
+// the token then carries.
+func (m *Manager) IssueAccessSince(signedInAt time.Time, sub, username, role, familyID string, mustChangePassword bool) (string, error) {
+	return m.sign(sub, username, role, familyID, m.accessTTL, "access", false, mustChangePassword, jwt.NewNumericDate(signedInAt))
 }
 
 // IssueRefresh creates a signed refresh token with the Manager's default TTL.
@@ -148,5 +170,37 @@ func (m *Manager) Verify(tokenStr string) (*domainauth.Claims, error) {
 		return nil, fmt.Errorf("token: minted for tenant %q, presented to %q", claims.Tenant, m.tenant)
 	}
 
+	return claims, nil
+}
+
+// Admit is Verify for a token that is being used: it also refuses one whose
+// session was ended (SPA-19262). If that cannot be found out, the error is
+// neither ErrTokenInvalid nor ErrSessionInvalidated, and the token must not be
+// accepted.
+//
+// Tokens carry whole seconds, so a session that began in the very second of the
+// ending is refused too.
+func (m *Manager) Admit(ctx context.Context, tokenStr string) (*domainauth.Claims, error) {
+	claims, err := m.Verify(tokenStr)
+	if err != nil {
+		return nil, domainauth.ErrTokenInvalid
+	}
+	if m.endings == nil {
+		return claims, nil
+	}
+	ended, err := m.endings.SessionsEndedAt(ctx, claims.Subject)
+	if err != nil {
+		return nil, fmt.Errorf("token: was the session ended: %w", err)
+	}
+	if ended.IsZero() {
+		return claims, nil
+	}
+	began := claims.SignedInAt
+	if began == nil {
+		began = claims.IssuedAt
+	}
+	if began == nil || began.Unix() <= ended.Unix() {
+		return nil, domainauth.ErrSessionInvalidated
+	}
 	return claims, nil
 }

@@ -190,7 +190,12 @@ func applyAuthn(w http.ResponseWriter, r *http.Request, tm *jwttoken.Manager, ap
 		return r, true
 	}
 
-	claims, err := tm.Verify(tokenStr)
+	claims, err := tm.Admit(r.Context(), tokenStr)
+	if err != nil && !errors.Is(err, domainauth.ErrTokenInvalid) && !errors.Is(err, domainauth.ErrSessionInvalidated) {
+		// Not "no", so not a 401: that would sign the browser out.
+		presenter.Error(w, r, err)
+		return r, false
+	}
 	if err != nil {
 		presenter.Error(w, r, apierr.New(apierr.CodeTokenInvalid, "invalid or expired token"))
 		return r, false

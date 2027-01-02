@@ -6,15 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/Paca-AI/api/internal/config"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
+	"github.com/Paca-AI/api/internal/platform/cache"
 	"github.com/Paca-AI/api/internal/platform/database"
+	redisRepo "github.com/Paca-AI/api/internal/repository/redis"
 )
 
 // The first administrator of a tenant has a password of that tenant's own
@@ -100,6 +104,10 @@ func previewAdminRotation(ctx context.Context, cfg *config.Config, out io.Writer
 //
 // Both are on disk before the account changes, and neither overwrites a file:
 // the undo of an earlier run may be the only copy of what was stored then.
+//
+// Every session of the account is then ended. That comes after the change: the
+// other way round, someone could still sign in with the old password between
+// the two and stay.
 func rotateAdmin(ctx context.Context, cfg *config.Config, tenant, dir string, out io.Writer) error {
 	var tc config.TenantConfig
 	served := false
@@ -112,6 +120,13 @@ func rotateAdmin(ctx context.Context, cfg *config.Config, tenant, dir string, ou
 		return fmt.Errorf("this deployment does not serve tenant %q", tenant)
 	}
 
+	// Opened first, so that an unreachable Redis is found out before the change.
+	client, err := cache.NewClient(tc.RedisURL, slog.New(slog.DiscardHandler))
+	if err != nil {
+		return fmt.Errorf("tenant %q: nothing was changed: %w", tenant, err)
+	}
+	defer func() { _ = client.Close() }()
+
 	var written []string
 	write := func(suffix, content string) error {
 		path := filepath.Join(dir, tenant+suffix)
@@ -123,8 +138,9 @@ func rotateAdmin(ctx context.Context, cfg *config.Config, tenant, dir string, ou
 	}
 
 	changed, dropped := 0, 0
-	err := inTenant(ctx, tc, false, func(tx *sql.Tx) error {
-		a, err := findFirstAdmin(ctx, tx, cfg.Admin.Username, "FOR UPDATE")
+	var a firstAdmin
+	err = inTenant(ctx, tc, false, func(tx *sql.Tx) (err error) {
+		a, err = findFirstAdmin(ctx, tx, cfg.Admin.Username, "FOR UPDATE")
 		if err != nil {
 			return err
 		}
@@ -177,6 +193,17 @@ func rotateAdmin(ctx context.Context, cfg *config.Config, tenant, dir string, ou
 		return fmt.Errorf("tenant %q: nothing was changed: %w", tenant, err)
 	}
 	_, _ = fmt.Fprintf(out, "tenant %q: new password=%d dropped=%d\n", tenant, changed, dropped)
+
+	ended := time.Now()
+	// No token outlives this. The minute is for a refresh already under way.
+	life := max(cfg.JWT.AccessTTL, cfg.JWT.RefreshTTL, cfg.JWT.RefreshSessionTTL) + time.Minute
+	if err := redisRepo.NewSessionEndings(client).EndSessions(ctx, a.id, ended, life); err != nil {
+		return fmt.Errorf("tenant %q: THE SESSIONS WERE NOT ENDED, the password change above is saved; keep its files and run again with another directory: %w", tenant, err)
+	}
+	// Sessions are told apart by the second, and one begun in this second counts
+	// as old. Whoever signs in after the command returns must not.
+	time.Sleep(time.Until(ended.Truncate(time.Second).Add(time.Second)))
+	_, _ = fmt.Fprintf(out, "tenant %q: sessions ended\n", tenant)
 	return nil
 }
 

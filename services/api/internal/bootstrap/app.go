@@ -311,7 +311,8 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	// stamps the claim on the way out and refuses a foreign or missing one on
 	// the way in.
 	tokenManager := jwttoken.New(cfg.JWT.Secret, cfg.JWT.AccessTTL, cfg.JWT.RefreshTTL).
-		ForTenant(tc.Code)
+		ForTenant(tc.Code).
+		WithSessionEndings(redisRepo.NewSessionEndings(redisClient))
 	permissionStore := pgRepo.NewAuthzPermissionStore(db)
 	authorizer := authz.NewAuthorizer(permissionStore)
 
@@ -346,8 +347,8 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	if err := seedDefaultRoles(context.Background(), db, userRepo, globalRoleRepo, cfg.Admin.Username, log); err != nil {
 		return nil, fmt.Errorf("bootstrap: %w", err)
 	}
-	// A nameless tenant is a deployment without the Vortex sign-in: one
-	// workspace whose only way in is the password its operator configured.
+	// Only a deployment that names no tenant gets the password its operator
+	// configured: one workspace, where that password is the way in.
 	firstPassword := cfg.Admin.NewPassword
 	if tc.Code == "" {
 		firstPassword = func() string { return cfg.Admin.Password }

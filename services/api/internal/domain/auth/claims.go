@@ -19,7 +19,9 @@ type Claims struct {
 	RememberMe bool `json:"rme"`
 	// SignedInAt is when the session began. Carried unchanged through every
 	// rotation of the refresh token, it bounds the whole session (SPA-18987).
-	// Only refresh tokens have it; nil on those issued before it existed.
+	// It also tells which sessions began before their account's were all ended
+	// (SPA-19262). Nil on tokens issued before it existed, and on those of a
+	// caller that names no session.
 	SignedInAt *jwt.NumericDate `json:"sia,omitempty"`
 	// MustChangePassword is true when the user is required to change their
 	// password before accessing any other endpoint (e.g. after admin creation
