@@ -51,6 +51,19 @@ type User struct {
 	// DeactivationReason says why a closed account is closed (SPA-18987): one of
 	// the Deactivated… constants, or empty when unknown.
 	DeactivationReason string
+	// LoadedRoleID is RoleID as the repository read it. Update writes the role
+	// only when the two differ, so an edit of something else never brings back a
+	// role taken away meanwhile (SPA-19181).
+	LoadedRoleID uuid.UUID
+	// SessionsRevokedBefore ends every session begun before it; nil ends none
+	// (SPA-19181).
+	SessionsRevokedBefore *time.Time
+}
+
+// EndedGrants counts what the repository's EndGrantsBefore changed. Sessions
+// counts accounts: how many sessions each had is not recorded anywhere.
+type EndedGrants struct {
+	APIKeys, Memberships, GlobalRoles, Sessions, Closed int64
 }
 
 // IsVortexPerson reports whether u belongs to a person in Vortex, so that

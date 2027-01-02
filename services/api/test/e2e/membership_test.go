@@ -73,10 +73,16 @@ func (a *multiTenantApp) refresh(t *testing.T, token string) (int, string, strin
 // apiKey stores a key of the account and returns it raw.
 func (a *multiTenantApp) apiKey(t *testing.T, tenant string, owner uuid.UUID) string {
 	t.Helper()
+	return a.apiKeyFrom(t, tenant, owner, time.Now())
+}
+
+// apiKeyFrom is apiKey for a key created at the given moment.
+func (a *multiTenantApp) apiKeyFrom(t *testing.T, tenant string, owner uuid.UUID, at time.Time) string {
+	t.Helper()
 	raw := fmt.Sprintf("paca_%s_%s%s", tenant, strings.ReplaceAll(uuid.NewString(), "-", ""), strings.ReplaceAll(uuid.NewString(), "-", ""))
 	hash := sha256.Sum256([]byte(raw))
 	err := pgRepo.NewAPIKeyRepository(a.dbs[tenant]).Create(t.Context(), &apikeydom.APIKey{
-		ID: uuid.New(), UserID: owner, Name: "e2e", KeyPrefix: "e2e", CreatedAt: time.Now(),
+		ID: uuid.New(), UserID: owner, Name: "e2e", KeyPrefix: "e2e", CreatedAt: at,
 	}, hex.EncodeToString(hash[:]))
 	if err != nil {
 		t.Fatal(err)

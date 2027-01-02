@@ -49,11 +49,13 @@ type userReadRow struct {
 	IsService bool           `db:"is_service"`
 	// SPA-18987: why a closed account is closed (migration 000036).
 	DeactivationReason sql.NullString `db:"deactivation_reason"`
+	// SPA-19181: sessions begun before this are over (migration 000037).
+	SessionsRevokedBefore *time.Time `db:"sessions_revoked_before"`
 }
 
 // userReadCols and userReadJoin are shared by all read queries.
 const (
-	userReadCols = `users.id, users.username, users.password_hash, users.full_name, users.role_id, users.must_change_password, users.created_at, users.updated_at, users.deleted_at, users.email, users.oidc_sub, users.is_service, users.deactivation_reason, gr.name AS role_name`
+	userReadCols = `users.id, users.username, users.password_hash, users.full_name, users.role_id, users.must_change_password, users.created_at, users.updated_at, users.deleted_at, users.email, users.oidc_sub, users.is_service, users.deactivation_reason, users.sessions_revoked_before, gr.name AS role_name`
 	userReadJoin = `JOIN global_roles gr ON gr.id = users.role_id`
 )
 
@@ -186,13 +188,21 @@ func (r *UserRepository) Create(ctx context.Context, u *userdom.User) error {
 // round-trips; email/oidc_sub stay EXCLUDED — those go through the dedicated
 // SetOIDCIdentity/LinkOIDC writers so a stale entity can never clear a link.
 // deleted_at is excluded for the same reason (SPA-18987): an edit that loaded
-// the account before it was closed must not reopen it.
+// the account before it was closed must not reopen it. The role is written only
+// when u changes it, and then counts as given now (SPA-19181).
 func (r *UserRepository) Update(ctx context.Context, u *userdom.User) error {
+	var newRole *string
+	var grantedAt *time.Time
+	if u.RoleID != u.LoadedRoleID {
+		id, now := u.RoleID.String(), time.Now().UTC()
+		newRole, grantedAt = &id, &now
+	}
 	_, err := r.db.ExecContext(ctx, `
-		UPDATE users SET username = $1, password_hash = $2, full_name = $3, role_id = $4,
-		  must_change_password = $5, updated_at = $6, is_service = $7
-		WHERE id = $8`,
-		u.Username, u.PasswordHash, u.FullName, u.RoleID.String(),
+		UPDATE users SET username = $1, password_hash = $2, full_name = $3,
+		  role_id = COALESCE($4, role_id), role_granted_at = COALESCE($5, role_granted_at),
+		  must_change_password = $6, updated_at = $7, is_service = $8
+		WHERE id = $9`,
+		u.Username, u.PasswordHash, u.FullName, newRole, grantedAt,
 		u.MustChangePassword, u.UpdatedAt, u.IsService, u.ID.String(),
 	)
 	if err != nil {
@@ -232,6 +242,9 @@ func rowToEntity(row *userReadRow) *userdom.User {
 		UpdatedAt:          row.UpdatedAt,
 		DeletedAt:          row.DeletedAt,
 		DeactivationReason: row.DeactivationReason.String,
+
+		LoadedRoleID:          roleID,
+		SessionsRevokedBefore: row.SessionsRevokedBefore,
 	}
 }
 

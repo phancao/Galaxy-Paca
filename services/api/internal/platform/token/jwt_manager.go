@@ -70,10 +70,10 @@ func (m *Manager) IssueRefreshWithTTL(sub, username, role, familyID string, reme
 // IssueRefreshSince is IssueRefreshWithTTL for a session that began at
 // signedInAt, which the token then carries.
 func (m *Manager) IssueRefreshSince(signedInAt time.Time, sub, username, role, familyID string, rememberMe bool, ttl time.Duration) (string, error) {
-	return m.sign(sub, username, role, familyID, ttl, "refresh", rememberMe, false, jwt.NewNumericDate(signedInAt))
+	return m.sign(sub, username, role, familyID, ttl, "refresh", rememberMe, false, &domainauth.SessionStart{Time: signedInAt})
 }
 
-func (m *Manager) sign(sub, username, role, familyID string, ttl time.Duration, kind string, rememberMe bool, mustChangePassword bool, signedInAt *jwt.NumericDate) (string, error) {
+func (m *Manager) sign(sub, username, role, familyID string, ttl time.Duration, kind string, rememberMe bool, mustChangePassword bool, signedInAt *domainauth.SessionStart) (string, error) {
 	now := time.Now()
 	claims := domainauth.Claims{
 		RegisteredClaims: jwt.RegisteredClaims{

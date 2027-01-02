@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -33,6 +34,9 @@ type UserStore interface {
 	// CloseByIdentity and ReopenByIdentity: see userdom.DeactivationStore.
 	CloseByIdentity(ctx context.Context, id uuid.UUID, sub string) (bool, error)
 	ReopenByIdentity(ctx context.Context, id uuid.UUID) (bool, error)
+	// EndGrantsBefore ends what the person was given here before leftAt, all or
+	// nothing, and closes their open account unless stillMember.
+	EndGrantsBefore(ctx context.Context, sub string, leftAt time.Time, stillMember bool) (userdom.EndedGrants, error)
 }
 
 // UserChanged carries the ADR-040 §3.2 user.changed payload.  UserID is the

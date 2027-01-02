@@ -45,7 +45,9 @@ func openUserRepoTestDB(t *testing.T) (*sqlx.DB, uuid.UUID) {
 			email TEXT,
 			oidc_sub TEXT,
 			is_service INTEGER NOT NULL DEFAULT 0,
-			deactivation_reason TEXT
+			deactivation_reason TEXT,
+			role_granted_at DATETIME,
+			sessions_revoked_before DATETIME
 		);
 		CREATE UNIQUE INDEX uni_users_username_active ON users (username) WHERE deleted_at IS NULL;
 		CREATE UNIQUE INDEX uni_users_email ON users (email) WHERE email IS NOT NULL;
@@ -227,4 +229,52 @@ func TestUserRepository_Create_AllowsUsernameReuseAfterDelete(t *testing.T) {
 	if got.ID != replacement.ID {
 		t.Fatalf("expected active user to be the replacement %s, got %s", replacement.ID, got.ID)
 	}
+}
+
+// SPA-19181: an edit that loaded the account before its role was taken away must
+// not bring the role back, and a role that is changed counts as given now.
+func TestUserRepository_Update_WritesTheRoleOnlyWhenItChanges(t *testing.T) {
+	db, roleID := openUserRepoTestDB(t)
+	repo := NewUserRepository(db)
+	ctx := context.Background()
+	id := uuid.New()
+	if err := repo.Create(ctx, testUser(id, roleID)); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := repo.FindByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := uuid.New()
+	db.MustExec(`INSERT INTO global_roles (id, name, permissions) VALUES ($1, 'OTHER', '{}')`, other.String())
+	db.MustExec(`UPDATE users SET role_id = $1`, other.String()) // meanwhile
+
+	check := func(step string, want uuid.UUID, granted bool) {
+		t.Helper()
+		var row struct {
+			RoleID  string     `db:"role_id"`
+			Granted *time.Time `db:"role_granted_at"`
+		}
+		if err := db.Get(&row, `SELECT role_id, role_granted_at FROM users`); err != nil {
+			t.Fatal(err)
+		}
+		if row.RoleID != want.String() || (row.Granted != nil) != granted {
+			t.Errorf("%s: %+v, want role %s, given now: %v", step, row, want, granted)
+		}
+	}
+	loaded.FullName = "Renamed"
+	if err := repo.Update(ctx, loaded); err != nil {
+		t.Fatal(err)
+	}
+	check("rename", other, false)
+
+	fresh, err := repo.FindByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.RoleID = roleID
+	if err := repo.Update(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	check("new role", roleID, true)
 }

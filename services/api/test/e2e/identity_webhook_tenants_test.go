@@ -247,9 +247,15 @@ func (a *multiTenantApp) wantActive(t *testing.T, tenant string, id uuid.UUID, w
 // deliver sends a correctly signed user.changed event.
 func (a *multiTenantApp) deliver(t *testing.T, eventID, subject, email, status string) (int, string) {
 	t.Helper()
-	body := jsonBody(t, map[string]any{
+	return a.deliverBody(t, map[string]any{
 		"type": "user.changed", "_id": eventID, "user_id": subject, "email": email, "status": status,
 	})
+}
+
+// deliverBody sends a correctly signed event.
+func (a *multiTenantApp) deliverBody(t *testing.T, event map[string]any) (int, string) {
+	t.Helper()
+	body := jsonBody(t, event)
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(webhookSecret))
 	mac.Write([]byte(ts + "." + body.String()))

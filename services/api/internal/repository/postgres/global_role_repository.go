@@ -163,7 +163,7 @@ func (r *GlobalRoleRepository) ReplaceUserRoles(ctx context.Context, userID uuid
 			return globalroledom.ErrNotFound
 		}
 
-		result, err := tx.ExecContext(ctx, `UPDATE users SET role_id = $1, updated_at = $2 WHERE id = $3`, roleID, time.Now(), userID.String())
+		result, err := tx.ExecContext(ctx, `UPDATE users SET role_id = $1, role_granted_at = $2, updated_at = $2 WHERE id = $3`, roleID, time.Now(), userID.String())
 		if err != nil {
 			return fmt.Errorf("global role repo: set user role: %w", err)
 		}

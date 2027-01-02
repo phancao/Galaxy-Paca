@@ -448,11 +448,12 @@ func (r *ProjectRepository) FindMemberByID(ctx context.Context, memberID uuid.UU
 func (r *ProjectRepository) AddMember(ctx context.Context, m *projectdom.ProjectMember) error {
 	// First try to restore a previously soft-deleted membership for this
 	// project+user pair, updating only the role (preserving original created_at).
+	// granted_at says that the membership was given again now (SPA-19181).
 	restore, err := r.db.ExecContext(ctx, `
 		UPDATE project_members
-		SET project_role_id = $1, deleted_at = NULL
+		SET project_role_id = $1, deleted_at = NULL, granted_at = $4
 		WHERE project_id = $2 AND user_id = $3 AND deleted_at IS NOT NULL`,
-		m.ProjectRoleID.String(), m.ProjectID.String(), m.UserID.String(),
+		m.ProjectRoleID.String(), m.ProjectID.String(), m.UserID.String(), time.Now().UTC(),
 	)
 	if err != nil {
 		return fmt.Errorf("project repo: restore member: %w", err)
@@ -509,8 +510,8 @@ func (r *ProjectRepository) RemoveAgentMember(ctx context.Context, projectID, ag
 // UpdateMemberRole changes the role of an existing active project member.
 func (r *ProjectRepository) UpdateMemberRole(ctx context.Context, projectID, userID, roleID uuid.UUID) error {
 	result, err := r.db.ExecContext(ctx, `
-		UPDATE project_members SET project_role_id = $1 WHERE project_id = $2 AND user_id = $3 AND deleted_at IS NULL`,
-		roleID.String(), projectID.String(), userID.String(),
+		UPDATE project_members SET project_role_id = $1, granted_at = $4 WHERE project_id = $2 AND user_id = $3 AND deleted_at IS NULL`,
+		roleID.String(), projectID.String(), userID.String(), time.Now().UTC(),
 	)
 	if err != nil {
 		return fmt.Errorf("project repo: update member role: %w", err)
@@ -540,8 +541,8 @@ func (r *ProjectRepository) RemoveMember(ctx context.Context, projectID, userID 
 // UpdateMemberRoleByMemberID changes the role of an existing active project member by member ID.
 func (r *ProjectRepository) UpdateMemberRoleByMemberID(ctx context.Context, memberID, roleID uuid.UUID) error {
 	result, err := r.db.ExecContext(ctx, `
-		UPDATE project_members SET project_role_id = $1 WHERE id = $2 AND deleted_at IS NULL`,
-		roleID.String(), memberID.String(),
+		UPDATE project_members SET project_role_id = $1, granted_at = $3 WHERE id = $2 AND deleted_at IS NULL`,
+		roleID.String(), memberID.String(), time.Now().UTC(),
 	)
 	if err != nil {
 		return fmt.Errorf("project repo: update member role: %w", err)
