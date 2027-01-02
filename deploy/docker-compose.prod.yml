@@ -84,6 +84,10 @@ services:
       # Standard 5-field cron syntax: minute hour day-of-month month day-of-week.
       # Interpreted in TZ below (UTC by default). Default: 02:00 daily.
       BACKUP_CRON: ${BACKUP_CRON:-0 2 * * *}
+      # Healthcheck threshold: the newest dump must be younger than this many
+      # minutes. Keep it at 2 × the BACKUP_CRON period — default 2 × 24 h.
+      # Change both together.
+      BACKUP_MAX_AGE_MINUTES: ${BACKUP_MAX_AGE_MINUTES:-2880}
       TZ: ${TZ:-UTC}
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -123,6 +127,10 @@ services:
         echo "$$BACKUP_CRON /usr/local/bin/run-backup.sh >>/proc/1/fd/1 2>>/proc/1/fd/2" > /var/spool/cron/crontabs/root
 
         echo "Database backup service started — schedule: $$BACKUP_CRON $$TZ (retention: $$BACKUP_RETENTION_DAYS days)."
+        # One dump right away, so a freshly created container proves it can
+        # write a backup (and turns healthy) instead of waiting for the first
+        # cron slot. A failed dump is logged and leaves no file; crond still starts.
+        /usr/local/bin/run-backup.sh || echo "Startup backup failed" >&2
         exec crond -f -d 8
     volumes:
       - ${BACKUP_DIR:-./backups}:/backups
@@ -130,6 +138,15 @@ services:
       postgres:
         condition: service_healthy
         required: false
+    # SCR-VTX-536 (SPA-13795): the real failure of this sidecar is "no new
+    # backup file", so check the age of the newest dump, not the process.
+    # start_period covers the startup dump of a large database.
+    healthcheck:
+      test: ["CMD-SHELL", "find /backups -maxdepth 1 -name 'paca-*.sql.gz' -mmin -\"$${BACKUP_MAX_AGE_MINUTES:-2880}\" | grep -q ."]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+      start_period: 15m
     deploy:
       resources:
         limits:
