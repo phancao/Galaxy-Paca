@@ -52,7 +52,7 @@ my-plugin/
   "permissions": ["db.read", "db.write", "events.subscribe"],
 
   "frontend": {
-    "remoteEntryUrl": "https://cdn.example.com/my-plugin/0.1.0/remoteEntry.js",
+    "remoteEntryUrl": "/plugins/com.example.my-plugin/assets/remoteEntry.js",
     "extensionPoints": [
       {
         "point": "task.detail.section",
@@ -353,12 +353,12 @@ If you want your plugin's functionality to be accessible to AI clients (Claude, 
   "displayName": "My Plugin",
   "version": "0.1.0",
   "mcp": {
-    "remoteEntryUrl": "https://cdn.example.com/my-plugin/0.1.0/mcp.js"
+    "remoteEntryUrl": "/plugins-mcp/com.example.my-plugin/mcp.js"
   }
 }
 ```
 
-> During local development you can use `"http://localhost:5174/mcp.js"` and serve it with `vite --config vite.mcp.config.ts`.
+> Both `remoteEntryUrl`s must name files of the plugin itself. During development, build and install with `scripts/install-local-plugin.sh`.
 
 ### Install the SDK
 
@@ -459,7 +459,7 @@ export default defineConfig({
 vite build --config vite.mcp.config.ts
 ```
 
-Deploy `dist/mcp/mcp.js` to your CDN and update `mcp.remoteEntryUrl` in `plugin.json`.
+Ship `dist/mcp/mcp.js` as the plugin's MCP part; it is served at `/plugins-mcp/<plugin-id>/mcp.js`.
 
 ### Tool naming
 
@@ -581,7 +581,7 @@ Before sharing your plugin:
 - [ ] `minCoreVersion` is set to the minimum Paca version you tested against.
 - [ ] All DB tables are within your plugin's schema.
 - [ ] No secrets or credentials are hard-coded in the WASM binary or JS bundle.
-- [ ] The WASM binary is signed with your private key (include the public key in `plugin.json` under `publisher.publicKey`).
-- [ ] The `remoteEntryUrl` points to an HTTPS CDN, not `localhost`.
+- [ ] The catalog entry has the SHA-256 of every artifact.
+- [ ] Each `remoteEntryUrl` is a path to one of the plugin's own files.
 - [ ] A `README.md` explains what the plugin does and how to configure it.
 - [ ] E2E or integration tests cover the main scenarios.

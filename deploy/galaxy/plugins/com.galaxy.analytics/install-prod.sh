@@ -37,20 +37,16 @@ docker inspect "$API_CONTAINER" >/dev/null 2>&1 || fail "container $API_CONTAINE
 # ── 1. Stage the two store layouts ───────────────────────────────────────────
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/backend/$PLUGIN_ID/migrations" "$STAGE/frontend/$PLUGIN_ID"
-cp backend/backend.wasm "$STAGE/backend/$PLUGIN_ID/backend.wasm"
-cp plugin.json          "$STAGE/backend/$PLUGIN_ID/plugin.json"
-cp -R frontend/dist/.   "$STAGE/frontend/$PLUGIN_ID/"
-rm -f "$STAGE/frontend/$PLUGIN_ID/index.html" "$STAGE/frontend/$PLUGIN_ID/assets/remoteEntry.ssr.js"
+./package.sh "$STAGE"
 
 # The hashes of what was built here; the api loads the plugin only with these files.
 FILES=$(../../../../scripts/plugin-files-sha256.sh --json "$STAGE/backend/$PLUGIN_ID" "$STAGE/frontend/$PLUGIN_ID" -)
 
 # ── 2. Copy into the volumes via the api container ───────────────────────────
-# Best-effort cleanup so stale hashed chunks from previous builds don't pile up
-# (they are unreferenced, so failure here is non-fatal).
-docker exec -u 0 "$API_CONTAINER" rm -rf "/plugins-frontend/$PLUGIN_ID" 2>/dev/null \
-  || echo "warn: could not clean /plugins-frontend/$PLUGIN_ID (continuing)"
+# Files of an earlier build have to go: the api does not load a plugin with files
+# that are not in the list.
+docker exec -u 0 "$API_CONTAINER" rm -rf "/plugins-frontend/$PLUGIN_ID" "/plugins/$PLUGIN_ID" \
+  || fail "could not remove the previous files of $PLUGIN_ID"
 docker cp "$STAGE/backend/$PLUGIN_ID"  "$API_CONTAINER:/plugins/"
 docker cp "$STAGE/frontend/$PLUGIN_ID" "$API_CONTAINER:/plugins-frontend/"
 ok "stores populated: /plugins/$PLUGIN_ID + /plugins-frontend/$PLUGIN_ID"

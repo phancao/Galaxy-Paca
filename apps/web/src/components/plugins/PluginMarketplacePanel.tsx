@@ -17,7 +17,11 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ApiErrorCode, getApiErrorCode } from "@/lib/api-error";
+import {
+	ApiErrorCode,
+	getApiErrorCode,
+	getUnapprovedDomains,
+} from "@/lib/api-error";
 import {
 	installMarketplacePlugin,
 	type MarketplacePlugin,
@@ -324,6 +328,23 @@ export function PluginMarketplacePanel() {
 	].reduce((latest, m) =>
 		m.submittedAt > latest.submittedAt ? m : latest,
 	).error;
+	const unapprovedDomains = getUnapprovedDomains(actionError);
+	const notLoaded = installed.filter((p) => p.load_error);
+
+	// Sends the refused request again, now with the hosts the person has seen.
+	function approveDomains(domains: string[]) {
+		if (actionError === installMutation.error && installMutation.variables) {
+			installMutation.mutate({
+				...installMutation.variables,
+				approved_outbound_domains: domains,
+			});
+		} else if (upgradeMutation.variables) {
+			upgradeMutation.mutate({
+				...upgradeMutation.variables,
+				approved_outbound_domains: domains,
+			});
+		}
+	}
 
 	if (isLoading) {
 		return (
@@ -345,7 +366,42 @@ export function PluginMarketplacePanel() {
 				/>
 			</div>
 
-			{actionError && (
+			{notLoaded.length > 0 && (
+				<div
+					role="alert"
+					className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+				>
+					<p>{t("marketplace.notLoaded")}</p>
+					<ul className="mt-1 list-disc pl-5 text-xs">
+						{notLoaded.map((p) => (
+							<li key={p.id} className="break-words">
+								{p.load_error}
+							</li>
+						))}
+					</ul>
+				</div>
+			)}
+
+			{unapprovedDomains && (
+				<div
+					role="alert"
+					className="space-y-2 rounded-md border border-border/60 bg-muted/40 px-3 py-2 text-sm"
+				>
+					<p>{t("marketplace.outboundDomains")}</p>
+					<ul className="list-disc pl-5 font-mono text-xs">
+						{unapprovedDomains.map((domain) => (
+							<li key={domain}>
+								{domain === "*" ? t("marketplace.anyDomain") : domain}
+							</li>
+						))}
+					</ul>
+					<Button size="sm" onClick={() => approveDomains(unapprovedDomains)}>
+						{t("marketplace.approveDomains")}
+					</Button>
+				</div>
+			)}
+
+			{actionError && !unapprovedDomains && (
 				<p role="alert" className="text-sm text-destructive">
 					{getApiErrorCode(actionError) === ApiErrorCode.PluginManagedByPlatform
 						? t("marketplace.managedByPlatform")
@@ -376,7 +432,7 @@ export function PluginMarketplacePanel() {
 							}
 							isUpgrading={
 								upgradeMutation.isPending &&
-								upgradeMutation.variables ===
+								upgradeMutation.variables?.pluginId ===
 									installedByName.get(plugin.name)?.id
 							}
 							onInstall={(name) =>
@@ -390,7 +446,7 @@ export function PluginMarketplacePanel() {
 							onUpgrade={(name) => {
 								const pluginId = installedByName.get(name)?.id;
 								if (!pluginId) return;
-								upgradeMutation.mutate(pluginId);
+								upgradeMutation.mutate({ pluginId });
 							}}
 						/>
 					))}

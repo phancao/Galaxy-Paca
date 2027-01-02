@@ -77,7 +77,24 @@ API_KEY=<paca-api-key> ./install-prod.sh
 
 Prod dùng named volume (`backend_plugins`/`frontend_plugins`) nên KHÔNG dùng bước copy của `scripts/install-local-plugin.sh` (script đó cho dev bind-mount); `install-prod.sh` tự `docker cp` vào container api rồi đăng ký qua admin API. Gateway hiện **không set CSP** nên không phải allowlist `frame-src`; nếu iframe SDD trắng thì chỉnh phía SENSOR (bỏ `X-Frame-Options` / set `frame-ancestors` cho phép `https://tasks.skyplatform.net`) — chi tiết trong `plugins/com.galaxy.sdd/README.md`.
 
-**Ai được cài (SPA-18972).** Nền tảng quyết plugin nào chạy; quản trị workspace chỉ tắt được. Khi cần cài hay đổi: đặt `PLUGINS_ADMIN_INSTALL=true`, khởi động lại api, chạy `install-prod.sh`, xoá biến ấy rồi khởi động lại. Cài từ danh mục thì còn phải ghim `PLUGINS_MARKETPLACE_CATALOG_SHA256`. Plugin đang bật từ trước vẫn chạy sau khi nâng cấp.
+**Ai được cài (SPA-18972).** Nền tảng quyết plugin nào chạy; quản trị workspace chỉ tắt được. Khi cần cài hay đổi: đặt `PLUGINS_ADMIN_INSTALL=true`, khởi động lại api, chạy `install-prod.sh`, xoá biến ấy rồi khởi động lại. Cài từ danh mục thì còn phải ghim `PLUGINS_MARKETPLACE_CATALOG_SHA256`.
+
+**Chỉ nạp đúng bản đã cài (SPA-19043).** Lúc cài, api ghi mã băm của mọi tệp; lúc nạp, tệp nào lệch, thừa hay thiếu thì plugin ấy không chạy, migration của nó cũng không chạy, trang Plugins của quản trị nêu lý do. `install-prod.sh` tự gửi mã băm của bản vừa dựng. Plugin cài từ trước chưa có mã băm nên **phải ghim trước khi hạ bản này**, nếu không nó tắt:
+
+```bash
+# 1. Dựng plugin từ kho rồi lấy mã băm của bản dựng. Không lấy từ tệp đang nằm trên máy chủ.
+cd deploy/galaxy/plugins/com.galaxy.analytics && ./build.sh && ./package.sh <thư-mục-mới>
+../../../../scripts/plugin-files-sha256.sh --digest <thư-mục-mới>/backend/com.galaxy.analytics <thư-mục-mới>/frontend/com.galaxy.analytics -
+# 2. Ghim trong .env.galaxy: PLUGINS_FILES_SHA256=com.galaxy.analytics=<mã băm>
+# 3. Xem trước bằng ảnh mới, cạnh bản đang chạy. Lệnh chỉ đọc, chạy cho mọi tenant.
+docker compose <các tệp -f như lúc up> run --rm --no-deps --entrypoint /app/api api plugins check
+```
+
+Kết quả in mã băm của tệp trên máy chủ, mã đã ghi, mã đã ghim và plugin có được nạp không. Hai bên lệch thì đừng ghim theo máy chủ: cài lại bản dựng từ kho bằng `install-prod.sh`. Cài lại bằng bản mới thì mã băm vào CSDL, bỏ ghim được. Lùi về bản cũ không cần làm gì thêm: bản cũ bỏ qua cột mới.
+
+Api và MCP server của Paca phải cùng bản: MCP server mới không nạp công cụ của plugin từ api cũ.
+
+**Không dùng vai chủ trong schema của plugin.** Khi đăng nhập CSDL bằng vai chủ, không gọi hàm, không đọc view trong các schema `plugin_data_*`: mã trong đó do plugin viết và sẽ chạy bằng quyền của người gọi.
 
 **Dữ liệu của plugin.** Mỗi plugin có một vai CSDL riêng trong từng DB tenant, chỉ thấy schema của chính nó. Vai do kết nối chủ của api tạo lúc khởi động; vai thường ngày (`DB_APP_ROLE`) không được thêm quyền. Thiếu `DB_APP_ROLE` thì không plugin nào được nạp.
 

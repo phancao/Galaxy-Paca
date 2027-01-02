@@ -18,7 +18,7 @@ Paca MCP Server (apps/mcp)
     ├── Startup: GET /api/v1/plugins
     │       │
     │       └── For each plugin with mcp.remoteEntryUrl:
-    │               import(remoteEntryUrl)   ← dynamic ESM import
+    │               fetch, compare with mcp_sha256, import those bytes
     │               validate PluginMCPEntry
     │               collect tools + register handler
     │
@@ -49,14 +49,14 @@ Add an `mcp` section to your `plugin.json`:
   "displayName": "My Plugin",
   "version": "1.0.0",
   "mcp": {
-    "remoteEntryUrl": "https://cdn.example.com/my-plugin/1.0.0/mcp.js"
+    "remoteEntryUrl": "/plugins-mcp/com.example.my-plugin/mcp.js"
   }
 }
 ```
 
-`remoteEntryUrl` points to the plugin's MCP entry module — a Node.js-compatible ESM bundle built from your plugin source. The MCP server dynamically imports it via `import(url)`.
+`remoteEntryUrl` points to the plugin's MCP entry module — a Node.js-compatible ESM bundle built from your plugin source. It must be one file of the plugin itself. The MCP server fetches it, compares it with the `mcp_sha256` the API lists for the plugin, and imports exactly those bytes.
 
-> **Local development:** `http://` URLs are supported. The server fetches the source over HTTP and re-evaluates it internally. Use `https://` or `file://` in production.
+> The module is imported from memory, so it cannot import other files: bundle everything into it.
 
 ## Plugin MCP Entry Module
 
@@ -130,7 +130,7 @@ Tool names must match `[a-z][a-z0-9_]*`.
 1. The MCP server fetches `GET /api/v1/plugins` using the configured `PACA_API_KEY`.
 2. Plugins where `enabled: false` are skipped.
 3. Plugins without `manifest.mcp.remoteEntryUrl` are skipped (they may still have frontend or backend extensions).
-4. For each qualifying plugin, the server calls `import(remoteEntryUrl)` and validates the default export.
+4. For each qualifying plugin, the server fetches the module, imports it only if its SHA-256 is the listed `mcp_sha256`, and validates the default export.
 5. If a plugin fails to load (network error, invalid module, etc.), a warning is logged to stderr and the server continues with the remaining plugins.
 6. Core tools are always available regardless of plugin load failures.
 
@@ -139,7 +139,7 @@ Tool names must match `[a-z][a-z0-9_]*`.
 - Plugin MCP modules run in the **same Node.js process** as the MCP server with no sandboxing (v1). Only install plugins from trusted sources.
 - The `PluginAPIClient` authenticates using the MCP server's API key. Plugin access is scoped by Paca's existing authorization model (routes under `/api/v1/plugins/{pluginId}/`).
 - The server fetches `remoteEntryUrl` at startup — not at every tool call — so the module is cached for the server's lifetime.
-- `http://` URLs are permitted for local development only. In production, all `remoteEntryUrl` values should use `https://`.
+- A module that differs from the installed one, or for which the API lists no hash, is not loaded. See [Plugin Files](backend-plugin-system.md#plugin-files).
 
 ## Error Handling
 

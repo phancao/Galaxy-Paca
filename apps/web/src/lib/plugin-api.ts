@@ -78,6 +78,8 @@ export interface Plugin {
 	manifest: PluginManifest;
 	extension_settings?: PluginExtensionSetting[];
 	enabled: boolean;
+	/** Why an enabled plugin is off; only administrators get it. */
+	load_error?: string;
 	installed_at: string;
 	updated_at: string;
 }
@@ -131,6 +133,8 @@ export async function listMarketplacePlugins(): Promise<MarketplacePlugin[]> {
 export async function installMarketplacePlugin(payload: {
 	name: string;
 	enabled?: boolean;
+	/** Hosts the plugin contacts that the person agreed to. */
+	approved_outbound_domains?: string[];
 }): Promise<Plugin> {
 	const { data } = await apiClient.instance.post<SuccessEnvelope<Plugin>>(
 		"/admin/plugins/marketplace/install",
@@ -143,9 +147,15 @@ export async function uninstallPlugin(pluginId: string): Promise<void> {
 	await apiClient.instance.delete(`/admin/plugins/${pluginId}`);
 }
 
-export async function upgradePlugin(pluginId: string): Promise<Plugin> {
+export async function upgradePlugin(payload: {
+	pluginId: string;
+	/** Hosts the new version contacts that the person agreed to. */
+	approved_outbound_domains?: string[];
+}): Promise<Plugin> {
+	const { pluginId, ...body } = payload;
 	const { data } = await apiClient.instance.post<SuccessEnvelope<Plugin>>(
 		`/admin/plugins/${pluginId}/upgrade`,
+		body,
 	);
 	return data.data;
 }

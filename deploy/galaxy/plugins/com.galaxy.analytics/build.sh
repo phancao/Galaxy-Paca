@@ -85,7 +85,7 @@ cd ..
 # ── 3. Stub backend ──────────────────────────────────────────────────────────
 cd backend
 if command -v go >/dev/null 2>&1; then
-  GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o backend.wasm .
+  GOOS=wasip1 GOARCH=wasm go build -trimpath -buildvcs=false -buildmode=c-shared -o backend.wasm .
   ok "backend: stub backend.wasm built with Go ($(wc -c < backend.wasm | tr -d ' ') bytes)"
 else
   # Empty WASM module ("\0asm" + version 1). wazero compiles it, skips the
