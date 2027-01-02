@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,8 @@ import (
 )
 
 const localPassword = "password-1"
+
+var requestID = regexp.MustCompile(`"request_id":"[^"]*"`)
 
 // localAccount is an account of the primary tenant that is not linked and whose
 // owner was told to change the password.
@@ -62,9 +65,16 @@ func (a *multiTenantApp) password(t *testing.T, id uuid.UUID) passwordRow {
 
 func (a *multiTenantApp) login(t *testing.T, username string) int {
 	t.Helper()
-	status, _, _ := a.send(t, http.MethodPost, "/api/v1/auth/login", http.Header{"Content-Type": {"application/json"}},
-		jsonBody(t, map[string]any{"username": username, "password": localPassword}))
+	status, _ := a.loginAnswer(t, username, localPassword)
 	return status
+}
+
+// loginAnswer leaves out the request id, the one thing that differs every time.
+func (a *multiTenantApp) loginAnswer(t *testing.T, username, password string) (int, string) {
+	t.Helper()
+	status, answer, _ := a.send(t, http.MethodPost, "/api/v1/auth/login", http.Header{"Content-Type": {"application/json"}},
+		jsonBody(t, map[string]any{"username": username, "password": password}))
+	return status, requestID.ReplaceAllString(answer, "")
 }
 
 // directory writes an account the way the directory sync does.
@@ -161,6 +171,21 @@ func TestE2ELinkedAccountsHaveNoPassword(t *testing.T) {
 		app.directory(t, http.MethodPatch, map[string]any{"id": id.String(), "email": "email-only@example.test"})
 		if got := app.password(t, id); got != before {
 			t.Errorf("the password changed: %+v", got)
+		}
+	})
+
+	t.Run("a linked account is refused like a wrong password", func(t *testing.T) {
+		app.localAccount(t, "not-linked", "")
+		id := app.localAccount(t, "linked-with-hash", "")
+		app.exec(t, "galaxy", `UPDATE users SET oidc_sub = 'sub-linked-with-hash' WHERE id = $1`, id.String())
+		wantStatus, want := app.loginAnswer(t, "not-linked", "wrong-password")
+		if wantStatus != http.StatusUnauthorized {
+			t.Fatalf("wrong password: %d %s", wantStatus, want)
+		}
+		for name, username := range map[string]string{"linked": "linked-with-hash", "unknown": "nobody-by-this-name"} {
+			if status, answer := app.loginAnswer(t, username, localPassword); status != wantStatus || answer != want {
+				t.Errorf("%s: %d %s, want %d %s", name, status, answer, wantStatus, want)
+			}
 		}
 	})
 

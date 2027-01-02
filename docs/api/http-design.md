@@ -462,7 +462,8 @@ empty string leaves the stored value unchanged.
 
 An account linked to the Vortex sign-in (`oidc_sub` set) has no password of its
 own. The write that links an account drops its password, and a `password` sent
-when creating a linked account is ignored.
+when creating a linked account is ignored. `POST /api/v1/auth/login` answers for
+such an account exactly as for a wrong password.
 
 ### `PATCH /api/v1/admin/users/:userId/password`
 

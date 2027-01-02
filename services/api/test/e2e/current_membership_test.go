@@ -51,6 +51,9 @@ func newMembershipFixture(t *testing.T) *membershipFixture {
 		t.Fatalf("find member account: %v", err)
 	}
 	f.memberID = user.ID
+	// Signed in before the link: a linked account has no password (SPA-19168).
+	client, token := projectAdminLogin(t, env, username, password)
+	f.member = ownerClient{env: env, client: client, token: token}
 	f.subject = uuid.NewString()
 	if _, err := env.db.ExecContext(env.ctx, `UPDATE users SET oidc_sub = $1 WHERE id = $2`, f.subject, f.memberID.String()); err != nil {
 		t.Fatalf("link identity: %v", err)
@@ -61,8 +64,6 @@ func newMembershipFixture(t *testing.T) *membershipFixture {
 		t.Fatalf("find membership: %v", err)
 	}
 	f.rowID = member.ID.String()
-	client, token := projectAdminLogin(t, env, username, password)
-	f.member = ownerClient{env: env, client: client, token: token}
 
 	f.wantPermissions(t, "tasks.read", "tasks.write")
 	return f

@@ -69,7 +69,7 @@ từ ngày 0, trước cả lần SSO đầu tiên. JIT login giữ nguyên: fin
 
 ## Mật khẩu riêng của Paca (SPA-19168)
 
-- Tài khoản đã nối đăng nhập Vortex thì không có mật khẩu riêng. Lúc nối lần đầu, mật khẩu cũ bị bỏ ngay trong câu ghi ấy; đặt lại hay đổi mật khẩu bị từ chối.
+- Tài khoản đã nối đăng nhập Vortex thì không có mật khẩu riêng. Lúc nối lần đầu, mật khẩu cũ bị bỏ ngay trong câu ghi ấy; đặt lại hay đổi mật khẩu bị từ chối. Đăng nhập bằng mật khẩu vào tài khoản đã nối luôn bị từ chối, giống hệt lúc sai tên hoặc mật khẩu.
 - Tài khoản có mật khẩu mà chưa nối phải có chủ rõ ràng: nối vào đăng nhập Vortex, hoặc là tài khoản dịch vụ và chỉ dùng khoá API.
 - Chưa xong hai điều trên thì không đặt `AUTH_LOCAL_LOGIN_ENABLED=true` ở cửa ra ngoài, kể cả tạm thời.
 
