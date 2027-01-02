@@ -32,7 +32,26 @@ func ownedByWorkflow(table string) string { return ownedByParent(table, "workflo
 
 func ownedByAgent(table string) string { return ownedByParent(table, "agents", "agent_id") }
 
-// projectObjectQueries takes $1 ids and $2 project id.
+// sessionOwnedByCaller matches a chat session s that belongs to the caller, who
+// must still be a member of the session's project. callerID and callerIsAgent
+// are the placeholders holding a projectobjectdom.Caller.
+func sessionOwnedByCaller(callerID, callerIsAgent string) string {
+	return `EXISTS (SELECT 1 FROM ` + database.CurrentProjectMembers + ` pm
+		WHERE pm.id = s.member_id AND pm.project_id = s.project_id
+		AND CASE WHEN ` + callerIsAgent + `::boolean THEN pm.agent_id ELSE pm.user_id END = ` + callerID + `::uuid)`
+}
+
+// conversationOpenToCaller matches a conversation c the caller may know about:
+// one started by work in the project, or one of the caller's own chat sessions.
+// A chat conversation that lost its session has no owner and is open to nobody.
+func conversationOpenToCaller(callerID, callerIsAgent string) string {
+	return `((c.chat_session_id IS NULL AND c.trigger_type <> 'chat_message') OR EXISTS (
+		SELECT 1 FROM agent_chat_sessions s
+		WHERE s.id = c.chat_session_id AND ` + sessionOwnedByCaller(callerID, callerIsAgent) + `))`
+}
+
+// projectObjectQueries takes $1 ids and $2 project id, then the caller's id and
+// whether it is an agent for the kinds that are OwnedByCaller.
 var projectObjectQueries = map[projectobjectdom.Kind]string{
 	projectobjectdom.KindMember:           ownedByProject(database.CurrentProjectMembers + " pm"),
 	projectobjectdom.KindReferencedMember: ownedByProject("project_members"),
@@ -51,10 +70,12 @@ var projectObjectQueries = map[projectobjectdom.Kind]string{
 	projectobjectdom.KindReferencedTask:   ownedByProject("tasks"),
 	projectobjectdom.KindWorkflow:         ownedByProject("workflows") + ` AND deleted_at IS NULL`,
 	projectobjectdom.KindAgent:            ownedByProject("agents") + ` AND deleted_at IS NULL`,
-	projectobjectdom.KindConversation:     ownedByProject("agent_conversations"),
+	projectobjectdom.KindConversation: `SELECT count(*) FROM agent_conversations c
+		WHERE c.id = ` + idsParam + ` AND c.project_id = $2::uuid AND ` + conversationOpenToCaller("$3", "$4"),
 }
 
-// childObjectQueries takes $1 ids, $2 project id and $3 parent id.
+// childObjectQueries takes $1 ids, $2 project id and $3 parent id, then the
+// caller as above.
 var childObjectQueries = map[projectobjectdom.Kind]string{
 	projectobjectdom.KindTaskComment: ownedByTask("task_activities") + ` AND c.deleted_at IS NULL`,
 	projectobjectdom.KindTaskLink: `SELECT count(*) FROM task_links c
@@ -77,7 +98,9 @@ var childObjectQueries = map[projectobjectdom.Kind]string{
 	projectobjectdom.KindAgentMCPServer:     ownedByAgent("agent_mcp_servers"),
 	projectobjectdom.KindAgentSkill:         ownedByAgent("agent_skills"),
 	projectobjectdom.KindAgentEnvVar:        ownedByAgent("agent_environment_variables"),
-	projectobjectdom.KindAgentChatSession:   ownedByAgent("agent_chat_sessions") + ` AND c.project_id = $2::uuid`,
+	projectobjectdom.KindAgentChatSession: `SELECT count(*) FROM agent_chat_sessions s JOIN agents p ON p.id = s.agent_id
+		WHERE s.id = ` + idsParam + ` AND s.project_id = $2::uuid AND p.project_id = $2::uuid AND p.id = $3::uuid
+		AND ` + sessionOwnedByCaller("$4", "$5"),
 }
 
 // ProjectObjectRepository is the sqlx implementation of
@@ -114,14 +137,18 @@ func projectObjectSQL(q projectobjectdom.Query) (string, []any, error) {
 	if q.Kind == projectobjectdom.KindSourceProject {
 		return `SELECT count(*) FROM projects WHERE id = ` + idsParam + ` AND deleted_at IS NULL`, []any{ids}, nil
 	}
+	var caller []any
+	if q.Kind.OwnedByCaller() {
+		caller = []any{q.Caller.ID.String(), q.Caller.IsAgent}
+	}
 	if query, ok := projectObjectQueries[q.Kind]; ok {
-		return query, []any{ids, q.ProjectID.String()}, nil
+		return query, append([]any{ids, q.ProjectID.String()}, caller...), nil
 	}
 	if query, ok := childObjectQueries[q.Kind]; ok {
 		if q.ParentID == uuid.Nil {
 			return "", nil, fmt.Errorf("project object repo: %s: parent id is required", q.Kind)
 		}
-		return query, []any{ids, q.ProjectID.String(), q.ParentID.String()}, nil
+		return query, append([]any{ids, q.ProjectID.String(), q.ParentID.String()}, caller...), nil
 	}
 	return "", nil, fmt.Errorf("project object repo: unknown kind %q", q.Kind)
 }

@@ -11,8 +11,10 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
+	domainauth "github.com/Paca-AI/api/internal/domain/auth"
 	projectobjectdom "github.com/Paca-AI/api/internal/domain/projectobject"
 	"github.com/Paca-AI/api/internal/platform/authz"
 )
@@ -132,6 +134,49 @@ func TestProjectObjectGuard_Path(t *testing.T) {
 			t.Errorf("status = %d, handled = %v", status, handled)
 		}
 	})
+}
+
+// Objects that may belong to one member are asked about as the caller; an agent
+// is itself, not the person whose key it uses.
+func TestProjectObjectGuard_AsksAsTheCaller(t *testing.T) {
+	project, agent, session, conversation := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	user, callingAgent := uuid.New(), uuid.New()
+	routes := map[string]string{
+		"/projects/{projectId}/agents/{agentId}/chat-sessions/{sessionId}/messages": "/projects/" + project + "/agents/" + agent + "/chat-sessions/" + session + "/messages",
+		"/projects/{projectId}/conversations/{conversationId}":                      "/projects/" + project + "/conversations/" + conversation,
+	}
+	claims := &domainauth.Claims{RegisteredClaims: jwt.RegisteredClaims{Subject: user.String()}}
+	tests := []struct {
+		name string
+		ctx  func(context.Context) context.Context
+		want projectobjectdom.Caller
+	}{
+		{"person", func(ctx context.Context) context.Context {
+			return context.WithValue(ctx, ClaimsContextKey(), claims)
+		}, projectobjectdom.Caller{ID: user}},
+		{"agent", func(ctx context.Context) context.Context {
+			return WithAgentID(context.WithValue(ctx, ClaimsContextKey(), claims), callingAgent)
+		}, projectobjectdom.Caller{ID: callingAgent, IsAgent: true}},
+		{"visitor", func(ctx context.Context) context.Context { return ctx }, projectobjectdom.Caller{}},
+	}
+	for _, tt := range tests {
+		for pattern, path := range routes {
+			t.Run(tt.name+" "+pattern, func(t *testing.T) {
+				objects := &fakeObjects{known: map[string]bool{agent: true, session: true, conversation: true}}
+				check, err := NewProjectObjectGuard(objects, nil).ForRoute(pattern)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := chi.NewRouter()
+				r.Method(http.MethodGet, pattern, check(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
+				r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(tt.ctx(t.Context()), http.MethodGet, path, nil))
+				last := objects.queries[len(objects.queries)-1]
+				if !last.Kind.OwnedByCaller() || last.Caller != tt.want {
+					t.Errorf("asked about a %s as %+v, want %+v", last.Kind, last.Caller, tt.want)
+				}
+			})
+		}
+	}
 }
 
 func TestProjectObjectGuard_SourceProjectNeedsReadPermission(t *testing.T) {

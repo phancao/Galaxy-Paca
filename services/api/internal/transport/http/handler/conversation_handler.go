@@ -33,6 +33,7 @@ func (h *ConversationHandler) ListConversations(w http.ResponseWriter, r *http.R
 	offset, limit := parseOffsetLimit(r)
 	filter := agentdom.ListConversationsFilter{
 		ProjectID: &projectID,
+		Caller:    middleware.CallerFromRequest(r),
 		Limit:     limit,
 		Offset:    offset,
 	}
