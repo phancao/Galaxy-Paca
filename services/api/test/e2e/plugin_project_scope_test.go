@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -166,22 +164,18 @@ func TestE2E_PluginStaysInTheProjectOfTheCall(t *testing.T) {
 	}
 	allOfA := with("tasks A", "task A", "project A", "members A", "emit", "record A")
 
-	dir := filepath.Join(app.wasmDir, probePlugin)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "backend.wasm"), wasm, 0o644); err != nil {
-		t.Fatal(err)
-	}
 	inProject := map[string]any{"method": http.MethodGet, "path": "/projects/:projectId/run", "middlewares": []map[string]any{
 		{"name": "authn"}, {"name": "requirePermissions", "scope": "project", "permissions": []string{"projects.read"}},
 	}}
+	manifest := map[string]any{
+		"id": probePlugin, "displayName": "probe", "version": "1.0.0", "backend": map[string]any{
+			"wasm": "backend.wasm", "eventSubscriptions": []string{"task.updated"},
+			"routes": []map[string]any{inProject, authnRoute(http.MethodGet, "/open/:projectId/run"), publicRoute(http.MethodGet, "/public")},
+		},
+	}
+	placeBackend(t, app.wasmDir, probePlugin, manifest, wasm)
 	status, body := app.call(http.MethodPost, "/admin/plugins", map[string]any{
-		"name": probePlugin, "version": "1.0.0", "enabled": true, "manifest": map[string]any{
-			"id": probePlugin, "displayName": "probe", "version": "1.0.0", "backend": map[string]any{
-				"wasm": "backend.wasm", "eventSubscriptions": []string{"task.updated"},
-				"routes": []map[string]any{inProject, authnRoute(http.MethodGet, "/open/:projectId/run"), publicRoute(http.MethodGet, "/public")},
-			}},
+		"name": probePlugin, "version": "1.0.0", "enabled": true, "manifest": manifest, "files_sha256": app.hashes(probePlugin),
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("install: %d %s", status, body)

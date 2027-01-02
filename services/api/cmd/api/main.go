@@ -21,6 +21,14 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 
+	// "api plugins check" shows which plugins this version would load, and stops.
+	if len(os.Args) == 3 && os.Args[1] == "plugins" && os.Args[2] == "check" {
+		if err := bootstrap.CheckPlugins(context.Background(), cfg, os.Stdout); err != nil {
+			log.Fatalf("plugins check: %v", err)
+		}
+		return
+	}
+
 	app, err := bootstrap.New(cfg)
 	if err != nil {
 		log.Fatalf("bootstrap: %v", err)

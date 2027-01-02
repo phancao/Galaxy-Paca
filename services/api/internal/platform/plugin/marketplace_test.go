@@ -124,9 +124,9 @@ func TestInstaller_ArtifactHash(t *testing.T) {
 				slog.New(slog.NewTextHandler(io.Discard, nil)))
 			artifacts := good
 			c.change(&artifacts)
-			_, err := inst.Install(context.Background(), MarketplacePlugin{
+			_, _, err := inst.Install(context.Background(), MarketplacePlugin{
 				Name: catalogPluginName, Version: "1.0.0", Artifacts: artifacts,
-			})
+			}, nil)
 			if (err == nil) != c.ok {
 				t.Fatalf("err = %v, want ok = %v", err, c.ok)
 			}

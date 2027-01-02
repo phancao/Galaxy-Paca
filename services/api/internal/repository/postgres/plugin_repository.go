@@ -22,6 +22,7 @@ type pluginModel struct {
 	Name        string          `db:"name"`
 	Version     string          `db:"version"`
 	Manifest    json.RawMessage `db:"manifest"`
+	FilesSHA256 json.RawMessage `db:"files_sha256"`
 	Enabled     bool            `db:"enabled"`
 	InstalledAt time.Time       `db:"installed_at"`
 	UpdatedAt   time.Time       `db:"updated_at"`
@@ -50,11 +51,18 @@ func pluginFromModel(m *pluginModel) (*plugindom.Plugin, error) {
 			return nil, err
 		}
 	}
+	var files plugindom.FileHashes
+	if len(m.FilesSHA256) > 0 {
+		if err := json.Unmarshal(m.FilesSHA256, &files); err != nil {
+			return nil, err
+		}
+	}
 	return &plugindom.Plugin{
 		ID:          id,
 		Name:        m.Name,
 		Version:     m.Version,
 		Manifest:    manifest,
+		Files:       files,
 		Enabled:     m.Enabled,
 		InstalledAt: m.InstalledAt,
 		UpdatedAt:   m.UpdatedAt,
@@ -66,15 +74,28 @@ func pluginToModel(p *plugindom.Plugin) (*pluginModel, error) {
 	if err != nil {
 		return nil, err
 	}
+	filesBytes, err := marshalFiles(p.Files)
+	if err != nil {
+		return nil, err
+	}
 	return &pluginModel{
 		ID:          p.ID.String(),
 		Name:        p.Name,
 		Version:     p.Version,
 		Manifest:    json.RawMessage(manifestBytes),
+		FilesSHA256: filesBytes,
 		Enabled:     p.Enabled,
 		InstalledAt: p.InstalledAt,
 		UpdatedAt:   p.UpdatedAt,
 	}, nil
+}
+
+// marshalFiles writes an empty list as {}, never as null.
+func marshalFiles(files plugindom.FileHashes) (json.RawMessage, error) {
+	if files == nil {
+		files = plugindom.FileHashes{}
+	}
+	return json.Marshal(files)
 }
 
 func settingFromModel(m *pluginExtensionSettingModel) (*plugindom.PluginExtensionSetting, error) {
@@ -115,7 +136,7 @@ func NewPluginRepository(db *sqlx.DB) *PluginRepository {
 	return &PluginRepository{db: db}
 }
 
-const pluginSelectCols = `id, name, version, manifest, enabled, installed_at, updated_at`
+const pluginSelectCols = `id, name, version, manifest, files_sha256, enabled, installed_at, updated_at`
 
 // List returns all plugins ordered by name.
 func (r *PluginRepository) List(ctx context.Context) ([]*plugindom.Plugin, error) {
@@ -189,9 +210,9 @@ func (r *PluginRepository) Create(ctx context.Context, p *plugindom.Plugin) erro
 		return err
 	}
 	_, err = r.db.ExecContext(ctx, `
-		INSERT INTO plugins (id, name, version, manifest, enabled, installed_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		m.ID, m.Name, m.Version, m.Manifest, m.Enabled, m.InstalledAt, m.UpdatedAt,
+		INSERT INTO plugins (id, name, version, manifest, files_sha256, enabled, installed_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		m.ID, m.Name, m.Version, m.Manifest, m.FilesSHA256, m.Enabled, m.InstalledAt, m.UpdatedAt,
 	)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -208,9 +229,13 @@ func (r *PluginRepository) Update(ctx context.Context, p *plugindom.Plugin) erro
 	if err != nil {
 		return err
 	}
+	files, err := marshalFiles(p.Files)
+	if err != nil {
+		return err
+	}
 	result, err := r.db.ExecContext(ctx, `
-		UPDATE plugins SET version = $1, manifest = $2, enabled = $3, updated_at = $4 WHERE id = $5`,
-		p.Version, json.RawMessage(manifestBytes), p.Enabled, p.UpdatedAt, p.ID.String(),
+		UPDATE plugins SET version = $1, manifest = $2, files_sha256 = $3, enabled = $4, updated_at = $5 WHERE id = $6`,
+		p.Version, json.RawMessage(manifestBytes), files, p.Enabled, p.UpdatedAt, p.ID.String(),
 	)
 	if err != nil {
 		return err

@@ -81,6 +81,9 @@ services:
       PLUGINS_ADMIN_INSTALL: ${PLUGINS_ADMIN_INSTALL:-}
       # SHA-256 of the plugin catalog this estate installs from; empty = none.
       PLUGINS_MARKETPLACE_CATALOG_SHA256: ${PLUGINS_MARKETPLACE_CATALOG_SHA256:-}
+      # SPA-19043: name=sha256,… for plugins installed before their files were
+      # recorded; without it those are not loaded. See README.md, "Plugins".
+      PLUGINS_FILES_SHA256: ${PLUGINS_FILES_SHA256:-}
       # Password door: only registered when true. Unset = false whenever OIDC
       # is configured (break-glass by env, D7).
       AUTH_LOCAL_LOGIN_ENABLED: ${AUTH_LOCAL_LOGIN_ENABLED:-}

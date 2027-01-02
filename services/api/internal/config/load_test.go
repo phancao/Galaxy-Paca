@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -453,6 +454,28 @@ func TestLoad_PluginCatalogPin(t *testing.T) {
 		}
 		if err == nil && cfg.Plugins.MarketplaceCatalogSHA256 != strings.ToLower(value) {
 			t.Errorf("%q: pin = %q", value, cfg.Plugins.MarketplaceCatalogSHA256)
+		}
+	}
+}
+
+func TestLoad_PluginFilePins(t *testing.T) {
+	a, b := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	for value, want := range map[string]map[string]string{
+		"":                {},
+		"com.paca.a=" + a: {"com.paca.a": a},
+		" com.paca.a = " + strings.ToUpper(a) + ", com.paca.b=" + b + ",": {"com.paca.a": a, "com.paca.b": b},
+		"com.paca.a":                           nil,
+		"=" + a:                                nil,
+		"com.paca.a=abcd":                      nil,
+		"com.paca.a=" + a + ",com.paca.a=" + b: nil,
+	} {
+		setMinimalEnv(t)
+		t.Setenv("PLUGINS_FILES_SHA256", value)
+		cfg, err := Load()
+		if (err == nil) != (want != nil) {
+			t.Errorf("%q: err = %v", value, err)
+		} else if err == nil && !maps.Equal(cfg.Plugins.FilesSHA256, want) {
+			t.Errorf("%q: %v", value, cfg.Plugins.FilesSHA256)
 		}
 	}
 }

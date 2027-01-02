@@ -423,13 +423,7 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	// sqlx.DB embeds *sql.DB; plugin infrastructure uses the raw driver interface.
 	sqlDB := db.DB
 
-	pluginStore, err := pluginrt.NewStore(context.Background(), pluginrt.StoreConfig{
-		Store:    cfg.Plugins.Store,
-		WASMDir:  cfg.Plugins.WASMDir,
-		S3Bucket: tc.Bucket,
-		S3Prefix: cfg.Plugins.S3Prefix,
-		S3Region: cfg.Storage.Region,
-	})
+	pluginStore, err := newPluginStore(cfg, tc)
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: plugin store: %w", err)
 	}
@@ -494,8 +488,8 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 		if !p.Enabled {
 			continue
 		}
-		if err := pluginMigrationRunner.Run(context.Background(), p.Name); err != nil {
-			log.Error("plugin: migration failed, not loading it", "name", p.Name, "error", err)
+		if err := pluginMigrationRunner.Run(context.Background(), *p); err != nil {
+			log.Error("plugin: not loading it", "name", p.Name, "error", err)
 			continue
 		}
 		ready = append(ready, p)

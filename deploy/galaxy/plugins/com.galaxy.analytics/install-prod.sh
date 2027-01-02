@@ -43,6 +43,9 @@ cp plugin.json          "$STAGE/backend/$PLUGIN_ID/plugin.json"
 cp -R frontend/dist/.   "$STAGE/frontend/$PLUGIN_ID/"
 rm -f "$STAGE/frontend/$PLUGIN_ID/index.html" "$STAGE/frontend/$PLUGIN_ID/assets/remoteEntry.ssr.js"
 
+# The hashes of what was built here; the api loads the plugin only with these files.
+FILES=$(../../../../scripts/plugin-files-sha256.sh --json "$STAGE/backend/$PLUGIN_ID" "$STAGE/frontend/$PLUGIN_ID" -)
+
 # ── 2. Copy into the volumes via the api container ───────────────────────────
 # Best-effort cleanup so stale hashed chunks from previous builds don't pile up
 # (they are unreferenced, so failure here is non-fatal).
@@ -64,14 +67,14 @@ if [[ -n "$UUID" && "$UUID" != "null" ]]; then
   HTTP=$(curl -sS -o "$RESP" -w '%{http_code}' -X PATCH \
     "$API_URL/api/v1/admin/plugins/$UUID" \
     -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
-    -d "{\"version\":\"$PLUGIN_VERSION\",\"manifest\":$MANIFEST,\"enabled\":true}")
+    -d "{\"version\":\"$PLUGIN_VERSION\",\"manifest\":$MANIFEST,\"files_sha256\":$FILES,\"enabled\":true}")
   [[ "$HTTP" == "200" ]] || { cat "$RESP"; rm -f "$RESP"; fail "update failed (HTTP $HTTP)"; }
 else
   echo "registering $PLUGIN_ID $PLUGIN_VERSION"
   HTTP=$(curl -sS -o "$RESP" -w '%{http_code}' -X POST \
     "$API_URL/api/v1/admin/plugins" \
     -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
-    -d "{\"name\":\"$PLUGIN_ID\",\"version\":\"$PLUGIN_VERSION\",\"manifest\":$MANIFEST,\"enabled\":true}")
+    -d "{\"name\":\"$PLUGIN_ID\",\"version\":\"$PLUGIN_VERSION\",\"manifest\":$MANIFEST,\"files_sha256\":$FILES,\"enabled\":true}")
   [[ "$HTTP" == "201" ]] || { cat "$RESP"; rm -f "$RESP"; fail "install failed (HTTP $HTTP)"; }
 fi
 rm -f "$RESP"

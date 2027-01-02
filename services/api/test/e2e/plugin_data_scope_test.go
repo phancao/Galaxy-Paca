@@ -36,13 +36,33 @@ type pluginApp struct {
 	base    string
 	token   string
 	owner   *sql.DB
-	wasmDir string
+	address string
+
+	wasmDir, frontendDir, mcpDir string
 }
 
 // startPluginApp runs the application on a fresh database with extra settings.
 // The plugins in installed (name → migration) are registered beforehand, so the
 // application loads them as it starts; setup is SQL the owner runs before that.
 func startPluginApp(t *testing.T, extra, installed map[string]string, setup ...string) *pluginApp {
+	t.Helper()
+	app := preparePluginApp(t, extra)
+	for plugin, migration := range installed {
+		app.place(plugin, map[string]string{"000001.sql": migration})
+		app.register(plugin, scopeManifest(plugin), app.hashes(plugin))
+	}
+	for _, statement := range setup {
+		if _, err := app.owner.ExecContext(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	app.start()
+	return app
+}
+
+// preparePluginApp makes the database and the settings of an application that
+// start then runs.
+func preparePluginApp(t *testing.T, extra map[string]string) *pluginApp {
 	t.Helper()
 	outer := newE2EEnv(t) // skips without Docker; its connection creates the database
 	name := fmt.Sprintf("scope_%04d", testDBSeq.Add(1))
@@ -53,7 +73,7 @@ func startPluginApp(t *testing.T, extra, installed map[string]string, setup ...s
 		_, _ = outer.db.ExecContext(context.Background(), `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`)
 	})
 	dsn := strings.Replace(sharedPGDSN, "/testdb?", "/"+name+"?", 1)
-	app := &pluginApp{t: t, wasmDir: t.TempDir()}
+	app := &pluginApp{t: t, wasmDir: t.TempDir(), frontendDir: t.TempDir(), mcpDir: t.TempDir()}
 
 	listener, err := (&net.ListenConfig{}).Listen(outer.ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -61,7 +81,7 @@ func startPluginApp(t *testing.T, extra, installed map[string]string, setup ...s
 	}
 	address := listener.Addr().String()
 	_ = listener.Close()
-	app.base = "http://" + address
+	app.base, app.address = "http://"+address, address
 
 	// Startup only checks that its bucket exists; this stub says yes.
 	storage := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -78,8 +98,8 @@ func startPluginApp(t *testing.T, extra, installed map[string]string, setup ...s
 		"STORAGE_ACCESS_KEY_ID":     "minioadmin",
 		"STORAGE_SECRET_ACCESS_KEY": "minioadmin",
 		"PLUGINS_WASM_DIR":          app.wasmDir,
-		"PLUGINS_FRONTEND_DIR":      t.TempDir(),
-		"PLUGINS_MCP_DIR":           t.TempDir(),
+		"PLUGINS_FRONTEND_DIR":      app.frontendDir,
+		"PLUGINS_MCP_DIR":           app.mcpDir,
 	}
 	maps.Copy(settings, extra)
 	for k, v := range settings {
@@ -93,23 +113,28 @@ func startPluginApp(t *testing.T, extra, installed map[string]string, setup ...s
 	if err := database.RunMigrationsFSForTenant(app.owner, migrations.FS, extra["OIDC_TENANT"]); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	for plugin, migration := range installed {
-		app.place(plugin, map[string]string{"000001.sql": migration})
-		manifest, err := json.Marshal(scopeManifest(plugin))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := app.owner.ExecContext(outer.ctx, `
-			INSERT INTO plugins (id, name, version, manifest, enabled)
-			VALUES (gen_random_uuid(), $1, '1.0.0', $2, true)`, plugin, string(manifest)); err != nil {
-			t.Fatalf("register plugin: %v", err)
-		}
+	return app
+}
+
+// register enters a plugin in the registry as an earlier installation left it.
+func (a *pluginApp) register(name string, manifest map[string]any, files map[string]string) {
+	a.t.Helper()
+	m, errM := json.Marshal(manifest)
+	f, errF := json.Marshal(files)
+	if err := errors.Join(errM, errF); err != nil {
+		a.t.Fatal(err)
 	}
-	for _, statement := range setup {
-		if _, err := app.owner.ExecContext(outer.ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+	if _, err := a.owner.ExecContext(a.t.Context(), `
+		INSERT INTO plugins (id, name, version, manifest, files_sha256, enabled)
+		VALUES (gen_random_uuid(), $1, '1.0.0', $2, $3, true)`, name, string(m), string(f)); err != nil {
+		a.t.Fatalf("register plugin: %v", err)
 	}
+}
+
+// start runs the application until the test ends and signs its admin in.
+func (a *pluginApp) start() {
+	t := a.t
+	t.Helper()
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatalf("load config: %v", err)
@@ -130,18 +155,17 @@ func startPluginApp(t *testing.T, extra, installed map[string]string, setup ...s
 	})
 
 	for range 200 {
-		conn, err := (&net.Dialer{}).DialContext(outer.ctx, "tcp", address)
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", a.address)
 		if err == nil {
 			_ = conn.Close()
-			resp := login(outer.ctx, t, &http.Client{}, app.base, "scope-admin", "adminpass1")
+			resp := login(t.Context(), t, &http.Client{}, a.base, "scope-admin", "adminpass1")
 			defer func() { _ = resp.Body.Close() }()
-			app.token = cookieValue(resp, "access_token")
-			return app
+			a.token = cookieValue(resp, "access_token")
+			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatal("the application did not start listening")
-	return nil
 }
 
 // call sends a request as the workspace admin and returns status and body.
@@ -176,22 +200,26 @@ func (a *pluginApp) callAs(token, method, path string, body any) (int, []byte) {
 // place puts the fixture and its migrations where the application looks.
 func (a *pluginApp) place(name string, migrations map[string]string) {
 	a.t.Helper()
+	a.placeWith(name, scopeManifest(name), migrations)
+}
+
+// placeWith is place with another manifest than the fixture's usual one.
+func (a *pluginApp) placeWith(name string, manifest map[string]any, migrations map[string]string) {
+	a.t.Helper()
 	wasm, err := os.ReadFile(buildEchoPluginFixture(a.t))
 	if err != nil {
 		a.t.Fatal(err)
 	}
-	dir := filepath.Join(a.wasmDir, name, "migrations")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		a.t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(a.wasmDir, name, "backend.wasm"), wasm, 0o644); err != nil {
-		a.t.Fatal(err)
-	}
+	placeBackend(a.t, a.wasmDir, name, manifest, wasm)
 	for file, text := range migrations {
-		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o644); err != nil {
-			a.t.Fatal(err)
-		}
+		writeFile(a.t, filepath.Join(a.wasmDir, name, "migrations", file), []byte(text))
 	}
+}
+
+// hashes lists the plugin's files as they are now.
+func (a *pluginApp) hashes(name string) map[string]string {
+	a.t.Helper()
+	return hashesOf(a.t, name, a.wasmDir, a.frontendDir, a.mcpDir)
 }
 
 func scopeManifest(name string) map[string]any {
@@ -210,7 +238,7 @@ func (a *pluginApp) install(name string, migrations map[string]string) (int, []b
 	a.t.Helper()
 	a.place(name, migrations)
 	return a.call(http.MethodPost, "/admin/plugins", map[string]any{
-		"name": name, "version": "1.0.0", "enabled": true, "manifest": scopeManifest(name),
+		"name": name, "version": "1.0.0", "enabled": true, "manifest": scopeManifest(name), "files_sha256": a.hashes(name),
 	})
 }
 
