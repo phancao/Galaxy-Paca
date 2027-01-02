@@ -44,6 +44,14 @@ Plugins **cannot** issue arbitrary SQL. They use typed query builders exposed by
 
 Each plugin gets a dedicated namespace in the database (`plugin_data_{pluginId}`) for its own tables. Schema migrations for plugin-owned tables are declared in the plugin manifest and run by the host during plugin installation/upgrade using a restricted migration runner.
 
+A plugin reads and writes data in that namespace only. PostgreSQL enforces it: the host creates one login role per plugin and per tenant database, which owns the plugin's schema and holds no privilege on anything else. `db_query`, `db_exec`, `storage_*` and the plugin's migrations all run on that role, with the plugin's schema as the whole `search_path`. Core data is available through the read functions below, not through SQL.
+
+- The plugin name must be lower-case letters and digits separated by `.`, `-` or `_`, and `plugin_data_{pluginId}` must fit in 63 characters. Two names that give the same schema cannot both be installed.
+- Every connection closes after its statement or transaction. Temporary tables, session settings and advisory locks do not carry over to the next call, and the role cannot create temporary tables.
+- A statement is cancelled by the host after `PLUGINS_MAX_CALL_DURATION`; a plugin's pending migrations together may take 5 minutes.
+- If the role or its schema cannot be set up, or a migration fails, the plugin is not loaded.
+- Where people sign in with Vortex, plugins load only with `DB_APP_ROLE` set.
+
 | Function | Description |
 |---|---|
 | `paca.storage_get(key_ptr, key_len, resp_ptr, max_len) → resp_len` | Get a value from the plugin's key-value store (backed by a PostgreSQL JSONB column). |
@@ -232,7 +240,7 @@ The host calls the plugin's `Shutdown()` export before unloading. Plugins should
 
 ## Plugin-Owned Database Migrations
 
-Plugins declare SQL migration files in their bundle. Migrations are run by the host using a restricted migration runner that only allows DDL within the `plugin_data_{pluginId}` schema. The runner uses the same sequential migration pattern as the core (`000001_name.sql`, `000002_name.sql`, ...).
+Plugins declare SQL migration files in their bundle. Migrations are run by the host on the plugin's own database role, which can create and change objects in the `plugin_data_{pluginId}` schema only; a foreign key to a core table is not possible. The runner uses the same sequential migration pattern as the core (`000001_name.sql`, `000002_name.sql`, ...).
 
 Migrations are run:
 - On first plugin installation.
@@ -248,7 +256,7 @@ Each WASM module instance is constrained by `wazero`'s resource controls:
 | Memory | 64 MB per module instance |
 | CPU (via instruction counting) | Configurable; default prevents runaway loops |
 | Concurrent goroutines | N/A — WASM is single-threaded per instance |
-| DB connections | Plugins use the host's connection pool; max 5 concurrent queries per plugin |
+| DB connections | 2 per plugin in each API process, 8 per plugin and tenant database overall |
 | Inbound HTTP request body | 10 MB per request to a plugin route; larger requests are rejected with `413` before reaching the plugin |
 
 Limits are configurable via environment variables (see `services/api/.env.example`):

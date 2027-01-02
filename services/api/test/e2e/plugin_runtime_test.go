@@ -11,11 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Paca-AI/api/internal/platform/authz"
+	"github.com/Paca-AI/api/internal/platform/database"
 	pluginrt "github.com/Paca-AI/api/internal/platform/plugin"
 	jwttoken "github.com/Paca-AI/api/internal/platform/token"
 	pgRepo "github.com/Paca-AI/api/internal/repository/postgres"
@@ -107,7 +109,14 @@ func newPluginRuntimeE2EEnv(t *testing.T, limits pluginrt.ResourceLimits) *plugi
 	}
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	runtime := pluginrt.NewRuntime(store, pluginrt.HostServices{DB: db.DB, Log: log}, limits, log)
+	var dbName string
+	if err := db.QueryRowContext(env.ctx, `SELECT current_database()`).Scan(&dbName); err != nil {
+		t.Fatal(err)
+	}
+	dsn := strings.Replace(sharedPGDSN, "/testdb?", "/"+dbName+"?", 1)
+	runtime := pluginrt.NewRuntime(store, pluginrt.HostServices{
+		DB: db.DB, PluginDB: database.NewPluginDatabases(db.DB, dsn, "", log), Log: log,
+	}, limits, log)
 
 	authzStore := pgRepo.NewAuthzPermissionStore(db)
 	pluginRepo := pgRepo.NewPluginRepository(db)

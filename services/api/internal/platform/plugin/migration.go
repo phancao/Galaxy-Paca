@@ -2,11 +2,11 @@ package plugin
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
+	"time"
 )
 
 // MigrationRunner runs plugin-owned SQL migration files within the plugin's
@@ -16,14 +16,20 @@ import (
 // plugin_schema_migrations tracking table is created within the schema on
 // first use to record which migration files have already been applied.
 // Migrations are run in lexicographic filename order and are idempotent.
+//
+// Everything here runs on the plugin's own database role, which owns that
+// schema and nothing else, so a migration reaches no other data either.
 type MigrationRunner struct {
-	db    *sql.DB
+	db    ScopedDatabase
 	store *Store
 	log   *slog.Logger
 }
 
+// maxMigrationTime bounds all pending migrations of one plugin together.
+const maxMigrationTime = 5 * time.Minute
+
 // NewMigrationRunner creates a MigrationRunner.
-func NewMigrationRunner(db *sql.DB, store *Store, log *slog.Logger) *MigrationRunner {
+func NewMigrationRunner(db ScopedDatabase, store *Store, log *slog.Logger) *MigrationRunner {
 	return &MigrationRunner{db: db, store: store, log: log}
 }
 
@@ -33,20 +39,45 @@ func quoteIdentifier(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
+// Prepare sets up pluginName's database role and schema, or says why it cannot
+// have them. Call it before a new plugin is registered: a schema that is already
+// there without being the plugin's own must not become its data.
+func (mr *MigrationRunner) Prepare(ctx context.Context, pluginName string) error {
+	db, err := openPluginDB(ctx, mr.db, pluginName)
+	if err != nil {
+		return fmt.Errorf("plugin %q: %w", pluginName, err)
+	}
+	return db.Close()
+}
+
+// Adopt gives an already registered plugin the schema it has used so far.
+func (mr *MigrationRunner) Adopt(ctx context.Context, pluginName string) error {
+	if err := ValidateName(pluginName); err != nil {
+		return err
+	}
+	if mr.db == nil {
+		return ErrNoPluginDatabase
+	}
+	return mr.db.Adopt(ctx, pluginName, schemaName(pluginName))
+}
+
 // Run applies any new migration files for the given plugin.
 // It creates the plugin schema and migrations tracking table if they do not
 // exist, then applies files that are not yet recorded there.
 func (mr *MigrationRunner) Run(ctx context.Context, pluginName string) error {
-	schema := schemaName(pluginName)
-	quotedSchema := quoteIdentifier(schema)
+	ctx, cancel := context.WithTimeout(ctx, maxMigrationTime)
+	defer cancel()
 
-	// 1. Ensure the plugin schema exists.
-	if _, err := mr.db.ExecContext(ctx, "CREATE SCHEMA IF NOT EXISTS "+quotedSchema); err != nil {
-		return fmt.Errorf("plugin migration %q: create schema: %w", pluginName, err)
+	// 1. Ensure the plugin's role and schema exist, and connect as that role.
+	db, err := openPluginDB(ctx, mr.db, pluginName)
+	if err != nil {
+		return fmt.Errorf("plugin migration %q: %w", pluginName, err)
 	}
+	defer func() { _ = db.Close() }()
+	quotedSchema := quoteIdentifier(schemaName(pluginName))
 
 	// 2. Ensure the plugin KV store table exists (used by paca.storage_* host fns).
-	if _, err := mr.db.ExecContext(ctx, `
+	if _, err := db.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS `+quotedSchema+`.plugin_kv (
 			key   TEXT PRIMARY KEY,
 			value TEXT NOT NULL DEFAULT ''
@@ -55,7 +86,7 @@ func (mr *MigrationRunner) Run(ctx context.Context, pluginName string) error {
 	}
 
 	// 3. Ensure the migrations tracking table exists.
-	if _, err := mr.db.ExecContext(ctx, `
+	if _, err := db.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS `+quotedSchema+`.plugin_schema_migrations (
 			filename   TEXT        PRIMARY KEY,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -72,7 +103,7 @@ func (mr *MigrationRunner) Run(ctx context.Context, pluginName string) error {
 	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
 
 	// 5. Determine which migrations have already been applied.
-	rows, err := mr.db.QueryContext(ctx,
+	rows, err := db.QueryContext(ctx,
 		"SELECT filename FROM "+quotedSchema+".plugin_schema_migrations")
 	if err != nil {
 		return fmt.Errorf("plugin migration %q: query applied: %w", pluginName, err)
@@ -99,13 +130,13 @@ func (mr *MigrationRunner) Run(ctx context.Context, pluginName string) error {
 
 		mr.log.Info("plugin: applying migration", "plugin", pluginName, "file", f.Name)
 
-		tx, err := mr.db.BeginTx(ctx, nil)
+		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("plugin migration %q %q: begin tx: %w", pluginName, f.Name, err)
 		}
 
 		// Set search path so the plugin SQL can reference tables without schema prefix.
-		if _, err := tx.ExecContext(ctx, "SET LOCAL search_path TO "+quotedSchema+",public"); err != nil {
+		if _, err := tx.ExecContext(ctx, "SET LOCAL search_path TO "+quotedSchema); err != nil {
 			tx.Rollback() //nolint:errcheck
 			return fmt.Errorf("plugin migration %q %q: set search_path: %w", pluginName, f.Name, err)
 		}
