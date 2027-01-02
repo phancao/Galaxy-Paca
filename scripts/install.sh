@@ -598,6 +598,7 @@ JWT_SECRET=${JWT_SECRET}
 JWT_ACCESS_TTL=15m
 JWT_REFRESH_TTL=168h
 JWT_REFRESH_SESSION_TTL=24h
+JWT_SESSION_MAX_TTL=720h
 COOKIE_SECURE=${COOKIE_SECURE}
 
 # ── Database ─────────────────────────────────────────────────────────────────

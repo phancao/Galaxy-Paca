@@ -115,12 +115,13 @@ These routes already exist in the Go API service.
 | `GET` | `/api/v1/users/me` | Access token (fresh) | Return the authenticated caller's own profile. |
 | `PATCH` | `/api/v1/users/me` | Access token (fresh) | Update mutable profile fields (`full_name`) for the caller. |
 | `GET` | `/api/v1/users/me/global-permissions` | Access token (fresh) | Return the authenticated caller's effective global permissions. |
-| `GET` | `/api/v1/admin/users` | Access token (fresh) + `users.read` | List all users with pagination. |
+| `GET` | `/api/v1/admin/users` | Access token (fresh) + `users.read` | List all users with pagination. `include_deactivated=true` adds closed accounts. |
 | `POST` | `/api/v1/admin/users` | Access token (fresh) + `users.write` | Create a new user account. Sets `must_change_password = true`. |
 | `GET` | `/api/v1/admin/users/:userId` | Access token (fresh) + `users.read` | Get a user profile by ID. |
 | `PATCH` | `/api/v1/admin/users/:userId` | Access token (fresh) + `users.write` | Update a user's `full_name` or `role`. |
 | `PATCH` | `/api/v1/admin/users/:userId/password` | Access token (fresh) + `users.write` | Admin password reset. Sets `must_change_password = true`. |
 | `DELETE` | `/api/v1/admin/users/:userId` | Access token (fresh) + `users.delete` | Soft-delete a user account. |
+| `POST` | `/api/v1/admin/users/:userId/reactivate` | Access token (fresh) + `users.delete` | Reopen a closed account, whatever it was closed for. |
 | `GET` | `/api/v1/admin/global-roles` | Access token (fresh) + `global_roles.read` | List available global roles and permissions. |
 | `POST` | `/api/v1/admin/global-roles` | Access token (fresh) + `global_roles.write` | Create a new global role definition. |
 | `PATCH` | `/api/v1/admin/global-roles/:roleId` | Access token (fresh) + `global_roles.write` | Update a global role definition. |

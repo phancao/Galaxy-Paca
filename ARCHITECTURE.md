@@ -323,11 +323,10 @@ parallel **agent** permission path (`platform/authz/ceiling.go`).
 **ADR-040 identity lifecycle.** `POST /nexus/webhook` verifies an HMAC-SHA256
 signature over `"<ts>."+body` (±5m clock drift, in-process replay dedup) and
 applies `user.changed`: non-active/deleted → soft-delete the mirror (cutting the
-refresh path and per-request bearer resolution); active → restore, but only for
-`oidc_sub`-linked rows and only after a read-back confirms Vortex still reports
-the user active (`handler/nexus_webhook_handler.go`,
-`service/nexussync/nexussync_service.go`). One event is applied to **every**
-tenant in `PACA_TENANTS`, see §10. **Residual exposure:** a
+refresh path and per-request bearer resolution); active → read the person from
+Identity and close or reopen each `oidc_sub`-linked account to match the answer
+(`handler/nexus_webhook_handler.go`, `service/nexussync/nexussync_service.go`).
+One event is applied to **every** tenant in `PACA_TENANTS`, see §10. **Residual exposure:** a
 already-issued stateless access token cannot be revoked and survives up to
 `JWT_ACCESS_TTL` (~15m) — documented tradeoff (`nexussync_service.go:96-108`).
 
@@ -378,12 +377,37 @@ bearer auth needs a named one, or the API refuses to start. The database layer
 person, and identity sends it once per deployment. The primary's webhook applies
 it to all tenant databases at once, each under its own `app.tenant_id`
 (`nexussync/every_tenant.go`). The primary keeps the email fallback for accounts
-not linked yet; the other tenants match `oidc_sub` only. They also reopen an
-account only when identity lists the person as a member of that tenant. If any
-tenant fails, the others are still done and the answer is 5xx, so identity sends
-the event again. Leaving one tenant while staying active in Vortex does not
-close the account there: the webhook does not read the event's `tenants`, and
-the reconcile job only closes people who are active in no tenant at all.
+not linked yet, when Vortex says the person is gone altogether; the other tenants
+match `oidc_sub` only. Every tenant, the primary included, follows its own
+membership, so leaving one company closes the account there and nowhere else. If
+any tenant fails, the others are still done and the answer is 5xx, so identity
+sends the event again.
+
+**An account works only for a member of its tenant (SPA-18987).** Identity's
+membership table decides, not the person's home tenant, so guests are members
+like any other. `service/membership` asks the question for every way in:
+
+| Way in | "No" | Identity does not answer |
+|---|---|---|
+| Vortex sign-in | 403 `AUTH_NOT_MEMBER` | 503, no session |
+| Session refresh | 401, session over | 503, the same refresh token works later |
+| API key (asked on every use) | 401 | a "yes" from the last 5 minutes counts, else 503 |
+| `user.changed` webhook | account closed in that tenant | 5xx, nothing changes, sent again |
+| `/internal/tenant-users` with `reason=identity` | account closed | 503, nobody closed |
+
+An answer without the person's `tenants` is no answer. Accounts that are not a
+Vortex person are not asked about: `is_service`, never linked (`oidc_sub` empty),
+the shared agent key, and everything on a deployment without Vortex. With Vortex
+the API refuses to start without `GALAXY_INTERNAL_SERVICE_SECRET`.
+
+`users.deactivation_reason` says why an account is closed. Only `identity` is
+undone automatically, when the person is a member again: by the webhook, at
+sign-in, or by the directory sync. `admin`, and NULL from before the column
+existed, wait for `POST /admin/users/{id}/reactivate`; until then sign-in answers
+403 `USER_DEACTIVATED` rather than creating a second account.
+
+A session ends `JWT_SESSION_MAX_TTL` (30 days) after sign-in, however often it is
+refreshed.
 
 Instance-per-tenant is still supported (`GATEWAY_NETWORK_ALIAS` →
 `paca-<tenant>-gateway`, `deploy/galaxy/tenant-template/`) for a tenant that
