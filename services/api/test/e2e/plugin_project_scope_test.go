@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/redis/go-redis/v9"
 
 	userdom "github.com/Paca-AI/api/internal/domain/user"
@@ -299,4 +300,62 @@ func TestE2E_PluginStaysInTheProjectOfTheCall(t *testing.T) {
 			t.Errorf("the plugin ran for a project the agent is not in: %v", got)
 		}
 	})
+}
+
+// A platform token may name the person it acts for (act_as). The plugin then
+// gets what that person may do, whatever the token's own account may.
+func TestE2E_PluginGetsThePermissionsOfThePersonActedFor(t *testing.T) {
+	const audience = "https://portal.example.test/paca-mcp"
+	issuer, sign := e2eJWKSIssuer(t)
+	app := &probeApp{pluginApp: preparePluginApp(t, map[string]string{
+		"DB_APP_ROLE": scopeAppRole, "OIDC_TENANT": "scope",
+		"GALAXY_TRUSTED_ISSUER": issuer, "GALAXY_BEARER_AUDIENCE": audience,
+	})}
+	const full = `{"projects.read":true,"tasks.read":true,"tasks.write":true,"project.members.read":true}`
+	projectA, taskA, fullA := app.project("A", full)
+	projectB, _, fullB := app.project("B", full)
+	manifest := map[string]any{
+		"id": probePlugin, "displayName": "probe", "version": "1.0.0", "backend": map[string]any{
+			"wasm": "backend.wasm", "routes": []map[string]any{{"method": http.MethodGet, "path": "/projects/:projectId/run", "middlewares": []map[string]any{
+				{"name": "authn"}, {"name": "requirePermissions", "scope": "project", "permissions": []string{"projects.read"}},
+			}}},
+		},
+	}
+	placeBackend(t, app.wasmDir, probePlugin, manifest, probeModule([]probeStep{
+		{"tasks A", "tasks_list", []string{projectA}}, {"tasks B", "tasks_list", []string{projectB}},
+		{"members A", "members_list", []string{projectA}},
+		{"record A", "activity_record", []string{fmt.Sprintf(`{"task_id":%q,"activity_type":"note.added","content":{}}`, taskA)}},
+	}))
+	app.register(probePlugin, manifest, app.hashes(probePlugin))
+	app.start()
+	app.answers("init")
+
+	for _, name := range []string{"acting-account", "acted-for"} {
+		app.member(name)
+		app.strings1(`UPDATE users SET oidc_sub = $1 WHERE username = $1 RETURNING id::text`, name)
+	}
+	app.join("acting-account", projectA, fullA)
+	app.join("acting-account", projectB, fullB)
+	app.join("acted-for", projectA, app.role(projectA, `{"projects.read":true,"tasks.read":true}`))
+
+	run := func(actAs any, project string, want int) map[string]string {
+		t.Helper()
+		claims := jwt.MapClaims{"sub": "acting-account", "aud": audience, "tenant": "scope", "act_as_agent": "probe"}
+		if actAs != nil {
+			claims["act_as"] = actAs
+		}
+		if status, body := app.callAs(sign(claims), http.MethodGet, "/plugins/"+probePlugin+"/projects/"+project+"/run", nil); status != want {
+			t.Errorf("act_as %v in %s: %d %s, want %d", actAs, project, status, body, want)
+		}
+		return app.answers("request")
+	}
+	expectAnswers(t, "the account itself", run(nil, projectA, http.StatusOK),
+		map[string]string{"tasks A": given, "tasks B": refused, "members A": given, "record A": given})
+	for _, actAs := range []any{"acted-for", map[string]any{"sub": "acted-for"}} {
+		expectAnswers(t, fmt.Sprintf("act_as %v", actAs), run(actAs, projectA, http.StatusOK),
+			map[string]string{"tasks A": given, "tasks B": refused, "members A": refused, "record A": refused})
+		if got := run(actAs, projectB, http.StatusForbidden); len(got) != 0 {
+			t.Errorf("the plugin ran for a project the person is not in: %v", got)
+		}
+	}
 }

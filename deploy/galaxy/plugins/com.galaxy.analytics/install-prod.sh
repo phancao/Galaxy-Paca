@@ -41,7 +41,7 @@ REPLACING=""
 # so they are handed to app, the owner of the stores, and app deletes them.
 remove_installed() {
   docker exec -u 0 "$API_CONTAINER" sh -c \
-    'for dir; do [ ! -d "$dir" ] || chown -R app:app "$dir" || exit 1; done' - "$@" \
+    'for dir; do [ ! -d "$dir" ] || chown -hR app:app "$dir" || exit 1; done' - "$@" \
     && docker exec -u app "$API_CONTAINER" rm -rf "$@"
 }
 
