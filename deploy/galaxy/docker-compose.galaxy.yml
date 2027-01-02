@@ -296,7 +296,8 @@ services:
   # (identity /internal/mint-service-token, sub = users.oidc_sub) → run the
   # AgentOps paca assistant via /api/chat/stream; the agent works the task
   # with paca_* tools and ALWAYS comments the result back. At-most-once
-  # delivery (ack-before-dispatch). Idles unless DOCK_TRIGGER_ENABLED=true.
+  # delivery (ack-before-dispatch); a token mint that fails for now (429, 5xx,
+  # network) is retried before the ack. Idles unless DOCK_TRIGGER_ENABLED=true.
   # Networks: default (valkey/postgres) + agentops-redis-net (agentops-backend
   # :8090 listens there) + galaxy_network (vortex-identity mint).
   dock-trigger:

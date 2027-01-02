@@ -95,7 +95,10 @@ phải agent OpenHands in-app nữa:
   comment kết quả lên task. Bật bằng `DOCK_TRIGGER_ENABLED=true` trong
   `.env.galaxy`; actor chưa từng login SSO (không có `oidc_sub`) bị skip có log.
   At-most-once (ack trước khi dispatch) — crash giữa chừng thì re-assign/
-  re-mention lại.
+  re-mention lại. Identity trả 429, 5xx hay không kết nối được thì sự kiện được
+  giữ lại và đúc token lại theo `Retry-After` (mỗi lần chờ tối đa 60 giây, tối
+  đa 6 lần; log `trigger kept`). Bị từ chối thật (401, 403) hay hết lượt thử thì
+  ghi một dòng ERROR `trigger dropped` kèm lý do.
 - **Skill:** 3 skill PM analyst đã port sang catalog AgentOps
   (`agentops/backend/agentops/paca_skills.py`, app_id=paca, autoload theo
   `when_to_load`) — bản gốc trong `skills/` giữ làm reference cho ai-agent
