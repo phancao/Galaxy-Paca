@@ -16,7 +16,10 @@ who triggered it. We mint a short-lived RS256 user token via identity
 runtime then lifts that sub as ``act_as`` for every paca-mcp tool call, so
 Paca sees the actor, never a service account. Actors without ``oidc_sub``
 (never logged in via Vortex) are skipped with a warning: there is no lawful
-identity to act as.
+identity to act as. The token also names the agent that is acting
+(``act.sub = agent:paca-dock-trigger``, SPA-19283): AgentOps then knows nobody
+is watching, runs the writes Paca declares safe for that case (the result
+comment) and refuses the others, instead of waiting for a confirmation card.
 
 Loop guards: events actored by a trigger principal itself are ignored
 (assignment by the agent, comments the agent authored — including its own
@@ -96,6 +99,10 @@ from main import (
 log = logging.getLogger("dock-trigger")
 
 CONSUMER_GROUP = "galaxy-dock-agent"
+
+#: The agent this worker runs, as identity knows it. Identity lets the Paca
+#: application name exactly this one (OWN_AGENT_ACTORS in its mint_subject.py).
+AGENT_ACTOR = "agent:paca-dock-trigger"
 
 DEFAULT_SERVICE_NAME = "paca-dock-trigger"
 _UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9._:@/+=-]")
@@ -192,6 +199,22 @@ def mint_wait_s(attempt: int, retry_after_s: Optional[float]) -> float:
     if retry_after_s is None:
         retry_after_s = MINT_WAIT_BASE_S * 2 ** (attempt - 1)
     return min(max(retry_after_s, 1.0), MINT_WAIT_MAX_S)
+
+
+def stream_problem(event: str, raw: str) -> str:
+    """Why a chat turn stopped early, for the log. Names the held tool or the
+    error code only: the rest of the event is task content."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    data = data if isinstance(data, dict) else {}
+    if event == "error":
+        return f"AgentOps error {str(data.get('error') or 'unknown')[:80]}"
+    card = data.get("confirmation")
+    label = card.get("tool_label") if isinstance(card, dict) else None
+    return ("paused for a confirmation nobody can give"
+            + (f": {str(label)[:120]}" if label else ""))
 
 
 def refusal_reason(response: Any) -> str:
@@ -432,14 +455,18 @@ class DockTrigger(bridge_lib.Bridge):
             extra["email"] = actor.email
         if actor.full_name or actor.username:
             extra["name"] = actor.full_name or actor.username
+        body: dict[str, Any] = {"sub": actor.oidc_sub, "aud": "agentops",
+                                "ttl_seconds": 900, "extra": extra}
+        app_headers = app_credential_headers()
+        if app_headers:  # identity refuses an agent name from an unproven caller
+            body["act_sub"] = AGENT_ACTOR
         try:
             r = httpx.post(
                 f"{self.identity_url}/internal/mint-service-token",
                 headers={"X-Service-Secret": self.service_secret,
                          "Content-Type": "application/json",
-                         **caller_headers(), **app_credential_headers()},
-                json={"sub": actor.oidc_sub, "aud": "agentops",
-                      "ttl_seconds": 900, "extra": extra},
+                         **caller_headers(), **app_headers},
+                json=body,
                 timeout=10.0,
             )
         except httpx.TransportError as exc:
@@ -518,7 +545,7 @@ class DockTrigger(bridge_lib.Bridge):
             f"paca-dock-trigger:{job.task.task_id}:{job.actor.oidc_sub}",
         ))
         started = time.monotonic()
-        outcome, reply_len = "error", 0
+        outcome, reply_len, problem = "error", 0, ""
         try:
             with httpx.Client(timeout=httpx.Timeout(30.0, read=self.run_timeout_s)) as client:
                 assistant_id = None
@@ -551,6 +578,8 @@ class DockTrigger(bridge_lib.Bridge):
                             break
                         if line.startswith("event:"):
                             ev = line[6:].strip()
+                        elif line.startswith("data:") and ev in ("interrupt", "error"):
+                            problem = problem or stream_problem(ev, line[5:])
                         elif line.startswith("data:") and ev in ("message_chunk", "message"):
                             raw = line[5:].strip()
                             if not raw:
@@ -562,7 +591,7 @@ class DockTrigger(bridge_lib.Bridge):
                             if j.get("agent") == "reporter" and isinstance(j.get("content"), str):
                                 parts.append(j["content"])
                     else:
-                        outcome = "ok"
+                        outcome = "failed" if problem else "ok"
                 reply_len = len("".join(parts).strip())
         except Exception as exc:  # noqa: BLE001 — log, never crash the loop
             log.error(
@@ -570,6 +599,9 @@ class DockTrigger(bridge_lib.Bridge):
                 job.kind, job.task.human_ref, job.actor.username, exc,
             )
             return
+        if problem:
+            log.error("agent run did not finish (%s %s by %s): %s", job.kind,
+                      job.task.human_ref, job.actor.username, problem)
         log.info(
             "agent run %s: kind=%s task=%s actor=%s agent_user=%s "
             "reply_chars=%d elapsed=%.0fs",
