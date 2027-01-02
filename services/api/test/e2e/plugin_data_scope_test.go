@@ -526,12 +526,13 @@ func TestE2E_PluginReadsAndWritesItsOwnDataOnly(t *testing.T) {
 // stays open only so that the test's admin can get in.
 func vortexLogin(extra map[string]string) map[string]string {
 	env := map[string]string{
-		"OIDC_ISSUER":              "https://portal.example.test",
-		"OIDC_CLIENT_ID":           "paca",
-		"OIDC_CLIENT_SECRET":       "e2e-client-secret",
-		"OIDC_REDIRECT_URL":        "https://paca.example.test/callback",
-		"OIDC_TENANT":              "scope",
-		"AUTH_LOCAL_LOGIN_ENABLED": "true",
+		"OIDC_ISSUER":                    "https://portal.example.test",
+		"OIDC_CLIENT_ID":                 "paca",
+		"OIDC_CLIENT_SECRET":             "e2e-client-secret",
+		"OIDC_REDIRECT_URL":              "https://paca.example.test/callback",
+		"OIDC_TENANT":                    "scope",
+		"AUTH_LOCAL_LOGIN_ENABLED":       "true",
+		"GALAXY_INTERNAL_SERVICE_SECRET": "e2e-service-secret",
 	}
 	maps.Copy(env, extra)
 	return env
