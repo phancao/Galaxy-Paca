@@ -19,6 +19,7 @@ import (
 
 	"github.com/Paca-AI/api/internal/config"
 	globalroledom "github.com/Paca-AI/api/internal/domain/globalrole"
+	plugindom "github.com/Paca-AI/api/internal/domain/plugin"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
 	"github.com/Paca-AI/api/internal/platform/authz"
 	"github.com/Paca-AI/api/internal/platform/cache"
@@ -458,8 +459,10 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 		HTTPClient: &http.Client{Timeout: 30 * time.Second},
 		Authorizer: authorizer,
 		Config: map[string]string{
-			"ENCRYPTION_KEY": cfg.Security.EncryptionKey,
-			"PUBLIC_URL":     cfg.Server.PublicURL,
+			plugindom.ConfigPublicURL: cfg.Server.PublicURL,
+		},
+		ConfigSecretsSet: map[string]bool{
+			plugindom.ConfigEncryptionKey: cfg.Security.EncryptionKey != "",
 		},
 	}, pluginrt.ResourceLimits{
 		MaxCallDuration:     cfg.Plugins.Limits.MaxCallDuration,

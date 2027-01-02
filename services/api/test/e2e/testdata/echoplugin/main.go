@@ -9,7 +9,7 @@
 //	GET  .../whoami  -> 200 {"caller_id":..,"user_id":..,"caller_role":..,"project_id":..}
 //	GET  .../query   -> 200, the request's query params echoed back as a JSON object
 //	POST .../echo    -> 200, body echoed back unchanged
-//	POST .../sql/*, .../kv/* -> the host's data functions, see data.go
+//	POST .../sql/*, .../kv/*, .../config/* -> the host's data functions, see data.go
 //	anything else    -> 404 {"error":"not found"}
 //
 // Its malloc export reuses the same intentionally unsafe bump-allocator
@@ -137,6 +137,12 @@ func route(req hostRequest) hostResponse {
 			"project_id":  req.ProjectID,
 		})
 		return hostResponse{Status: 200, Headers: jsonHeaders(), Body: body}
+
+	case path == "request" && req.Method == "GET":
+		body, _ := json.Marshal(map[string]any{"headers": req.Headers, "query": req.Query})
+		headers := jsonHeaders()
+		headers["X-Fixture"], headers["Set-Cookie"] = "1", "fixture=1"
+		return hostResponse{Status: 200, Headers: headers, Body: body}
 
 	case path == "echo" && req.Method == "POST":
 		return hostResponse{Status: 200, Headers: jsonHeaders(), Body: req.Body}

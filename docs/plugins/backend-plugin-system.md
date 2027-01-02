@@ -80,14 +80,28 @@ A plugin reads and writes data in that namespace only. PostgreSQL enforces it: t
 |---|---|
 | `paca.http_respond(req_ptr, req_len)` | Write an HTTP response from within a registered route handler. Includes status code, headers, and body. |
 | `paca.http_request_body(resp_ptr, max_len) → resp_len` | Read the incoming HTTP request body inside a route handler. |
-| `paca.http_request_headers(resp_ptr, max_len) → resp_len` | Read incoming request headers. |
+| `paca.http_request_headers(resp_ptr, max_len) → resp_len` | Read the request headers passed on to plugins: `Content-Type`, `Accept` and `Accept-Language`. |
 | `paca.http_caller_identity(resp_ptr, max_len) → resp_len` | Read the authenticated caller's user ID and project membership (JWT claims, validated by the host). |
+
+The caller's credentials never reach a plugin: not as a header or cookie, and query parameters with a credential's name (`token`, `access_token`, `api_key` and the like) are left out. Use the caller identity instead. A `Set-Cookie` header in a plugin's response is dropped.
 
 #### Logging
 
 | Function | Description |
 |---|---|
 | `paca.log(level, msg_ptr, msg_len)` | Write a structured log entry at the given level. Entries are tagged with the plugin ID. |
+
+#### Host Configuration
+
+| Function | Description |
+|---|---|
+| `paca.config_get(key_ptr, key_len, value_ptr_ptr, value_len_ptr)` | Read a host config value listed in the manifest's `backend.allowedConfigKeys`. |
+
+Which keys plugins may ask for is fixed in the host's code: today only `PUBLIC_URL`. A manifest that lists any other key is refused at install, at update and when the plugin is loaded. The host's own secrets, `ENCRYPTION_KEY` included, are never given to a plugin.
+
+`GET /api/v1/admin/plugins/:pluginId/config` (global `users.write`) shows which keys a plugin asks for and whether each is set. The value of a secret is never returned.
+
+`GET /api/v1/plugins` is open to everyone because the web app and the MCP server load plugins from it. Callers without global `users.write` get the manifest without `backend` and `permissions`.
 
 ### Capability Permissions
 
@@ -293,4 +307,4 @@ plugins:
 - Plugin WASM binaries should be **signed** by the publisher. The host verifies the signature against a public key stored in the plugin manifest before loading. (v1: signature check is enforced for third-party plugins; first-party plugins bypass in dev mode.)
 - WASM execution errors are caught by wazero and converted to 500 responses; the host never panics due to a plugin crash.
 - Inbound request bodies are capped (see Resource Limits) before being handed to a plugin. Plugin SDK allocators are simple bump allocators with no bounds checking of their own, so an oversized payload would otherwise advance a plugin's allocator cursor past the end of its memory; the host always resets a plugin's allocator after each call, including on failure, so a single bad request cannot leave an instance unable to serve later ones.
-- Secrets (e.g., API keys the plugin needs) are stored encrypted in the host's secrets store and passed to the plugin through `paca.config_get` — never baked into the WASM binary.
+- The host gives plugins no secrets (see Host Configuration). A secret a plugin needs for itself is never baked into the WASM binary; the plugin keeps it in its own storage.

@@ -147,12 +147,20 @@ func startPluginApp(t *testing.T, extra, installed map[string]string, setup ...s
 // call sends a request as the workspace admin and returns status and body.
 func (a *pluginApp) call(method, path string, body any) (int, []byte) {
 	a.t.Helper()
+	return a.callAs(a.token, method, path, body)
+}
+
+// callAs is call with another caller's token; an empty one means nobody.
+func (a *pluginApp) callAs(token, method, path string, body any) (int, []byte) {
+	a.t.Helper()
 	req, err := http.NewRequestWithContext(context.Background(), method, a.base+"/api/v1"+path, jsonBody(a.t, body))
 	if err != nil {
 		a.t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+a.token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		a.t.Fatalf("%s %s: %v", method, path, err)
@@ -187,8 +195,8 @@ func (a *pluginApp) place(name string, migrations map[string]string) {
 }
 
 func scopeManifest(name string) map[string]any {
-	routes := []map[string]any{publicRoute(http.MethodGet, "/hello")}
-	for _, path := range []string{"/sql/query", "/sql/exec", "/kv/set", "/kv/get", "/kv/delete"} {
+	routes := []map[string]any{publicRoute(http.MethodGet, "/hello"), publicRoute(http.MethodGet, "/request")}
+	for _, path := range []string{"/sql/query", "/sql/exec", "/kv/set", "/kv/get", "/kv/delete", "/config/get"} {
 		routes = append(routes, publicRoute(http.MethodPost, path))
 	}
 	return map[string]any{

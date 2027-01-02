@@ -67,6 +67,30 @@ func PluginListResponseFromEntities(plugins []*plugindom.Plugin) PluginListRespo
 	return PluginListResponse{Plugins: items}
 }
 
+// PluginConfigKeyResponse is one host config key a plugin asks for. Value is
+// left out for a secret, which shows only whether it is set.
+type PluginConfigKeyResponse struct {
+	Key      string `json:"key"`
+	Readable bool   `json:"readable"`
+	Secret   bool   `json:"secret"`
+	Set      bool   `json:"set"`
+	Value    string `json:"value,omitempty"`
+}
+
+// PluginConfigResponse is the body of GET /admin/plugins/:pluginId/config.
+type PluginConfigResponse struct {
+	Keys []PluginConfigKeyResponse `json:"keys"`
+}
+
+// PluginConfigResponseFromStatus maps the runtime's view to the DTO.
+func PluginConfigResponseFromStatus(status []pluginrt.ConfigKeyStatus) PluginConfigResponse {
+	keys := make([]PluginConfigKeyResponse, 0, len(status))
+	for _, s := range status {
+		keys = append(keys, PluginConfigKeyResponse(s))
+	}
+	return PluginConfigResponse{Keys: keys}
+}
+
 // -------------------------------------------------------------------------
 // Plugin install request (POST /admin/plugins)
 // -------------------------------------------------------------------------
