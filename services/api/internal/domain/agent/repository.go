@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+
+	projectobjectdom "github.com/Paca-AI/api/internal/domain/projectobject"
 )
 
 // Repository is the storage contract for agent aggregates.
@@ -95,6 +97,9 @@ type ListConversationsFilter struct {
 	ProjectID *uuid.UUID
 	TaskID    *uuid.UUID
 	Status    *string
-	Limit     int
-	Offset    int
+	// Caller is not optional: conversations of a chat session are listed for the
+	// owner of that session only, so the zero Caller gets none of them.
+	Caller projectobjectdom.Caller
+	Limit  int
+	Offset int
 }

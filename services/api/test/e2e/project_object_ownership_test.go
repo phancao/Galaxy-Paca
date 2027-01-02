@@ -229,8 +229,8 @@ func seedProjectObjects(t *testing.T, o ownerClient, name string) projectObjects
 		children["envVarId"] = add("agent_environment_variables", "agent_id, key, encrypted_value", agent, "SEEDED", "value")
 		children["sessionId"] = add("agent_chat_sessions", "agent_id, project_id, member_id, title", agent, projectID, memberID, name+" chat")
 	}
-	p["conversationId"] = add("agent_conversations", "agent_id, project_id, trigger_type, status",
-		p["agentId"], projectID, "chat_message", "finished")
+	p["conversationId"] = add("agent_conversations", "agent_id, project_id, trigger_type, status, chat_session_id",
+		p["agentId"], projectID, "chat_message", "finished", p["sessionId"])
 	add("agent_conversation_events", "conversation_id, event_index, event_type, event_source, payload",
 		p["conversationId"], 0, "message", "agent", `{"text":"`+name+` reply"}`)
 

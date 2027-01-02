@@ -465,6 +465,9 @@ func (g *ProjectObjectGuard) require(r *http.Request, projectID uuid.UUID, rule 
 		}
 		query.ParentID = parentID
 	}
+	if rule.kind.OwnedByCaller() {
+		query.Caller = CallerFromRequest(r)
+	}
 	belongs, err := g.objects.AllBelong(r.Context(), query)
 	if err != nil {
 		return err
@@ -479,6 +482,23 @@ func (g *ProjectObjectGuard) require(r *http.Request, projectID uuid.UUID, rule 
 		return notFoundErrors[rule.kind]
 	}
 	return nil
+}
+
+// CallerFromRequest returns who is behind r. An agent is itself, never the
+// person whose key it uses; a visitor is the zero Caller.
+func CallerFromRequest(r *http.Request) projectobjectdom.Caller {
+	if agentID, isAgent := AgentIDFromRequest(r); isAgent {
+		return projectobjectdom.Caller{ID: agentID, IsAgent: true}
+	}
+	claims := ClaimsFrom(r)
+	if claims == nil {
+		return projectobjectdom.Caller{}
+	}
+	userID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		return projectobjectdom.Caller{}
+	}
+	return projectobjectdom.Caller{ID: userID}
 }
 
 // callerCanReadProjects reports whether the caller holds

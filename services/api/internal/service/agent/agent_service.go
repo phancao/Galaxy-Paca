@@ -666,12 +666,15 @@ func (s *Service) StartChatSession(ctx context.Context, projectID, agentID, memb
 // finish is left with status "paused" rather than "finished". A reply while
 // paused resumes that same conversation (same conversation_id, so the agent
 // keeps the sandbox/history) instead of cold-starting a new one.
+//
+// A session belongs to the member who started it: for anyone else it does not
+// exist.
 func (s *Service) SendChatMessage(ctx context.Context, projectID, sessionID, memberID uuid.UUID, message string) (*agentdom.AgentConversation, error) {
 	session, err := s.repo.FindChatSessionByID(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if session.ProjectID != projectID {
+	if session.ProjectID != projectID || session.MemberID != memberID {
 		return nil, agentdom.ErrChatSessionNotFound
 	}
 

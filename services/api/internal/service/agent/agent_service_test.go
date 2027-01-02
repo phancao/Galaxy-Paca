@@ -1131,6 +1131,7 @@ func TestSendChatMessage_Success(t *testing.T) {
 		ID:        sessionID,
 		AgentID:   agentID,
 		ProjectID: projectID,
+		MemberID:  memberID,
 	}
 
 	repo := &mockAgentRepo{
@@ -1168,6 +1169,7 @@ func TestSendChatMessage_ResumesPausedConversation(t *testing.T) {
 		ID:        sessionID,
 		AgentID:   agentID,
 		ProjectID: projectID,
+		MemberID:  memberID,
 	}
 	paused := &agentdom.AgentConversation{
 		ID:            pausedConvID,
@@ -1224,6 +1226,7 @@ func TestSendChatMessage_ResumeRaceLoses(t *testing.T) {
 		ID:        sessionID,
 		AgentID:   agentID,
 		ProjectID: projectID,
+		MemberID:  memberID,
 	}
 	paused := &agentdom.AgentConversation{
 		ID:            pausedConvID,
@@ -1263,6 +1266,7 @@ func TestSendChatMessage_BusyWhenQueued(t *testing.T) {
 		ID:        sessionID,
 		AgentID:   agentID,
 		ProjectID: projectID,
+		MemberID:  memberID,
 	}
 	queued := &agentdom.AgentConversation{
 		ID:        uuid.New(),
@@ -1299,6 +1303,7 @@ func TestSendChatMessage_BusyWhenRunning(t *testing.T) {
 		ID:        sessionID,
 		AgentID:   agentID,
 		ProjectID: projectID,
+		MemberID:  memberID,
 	}
 	running := &agentdom.AgentConversation{
 		ID:        uuid.New(),
@@ -1334,6 +1339,7 @@ func TestSendChatMessage_WrongProject(t *testing.T) {
 		ID:        sessionID,
 		AgentID:   agentID,
 		ProjectID: wrongProjectID,
+		MemberID:  memberID,
 	}
 
 	repo := &mockAgentRepo{
@@ -1348,6 +1354,35 @@ func TestSendChatMessage_WrongProject(t *testing.T) {
 	_, err := svc.SendChatMessage(context.Background(), projectID, sessionID, memberID, "Hello")
 
 	assert.Error(t, err)
+	assert.ErrorIs(t, err, agentdom.ErrChatSessionNotFound)
+}
+
+// Another member of the same project gets the answer a missing session gets, and
+// the refused message leaves no trace.
+func TestSendChatMessage_AnotherMembersSession(t *testing.T) {
+	projectID, agentID, sessionID := uuid.New(), uuid.New(), uuid.New()
+	repo := &mockAgentRepo{
+		findChatSessionByID: func(_ context.Context, _ uuid.UUID) (*agentdom.AgentChatSession, error) {
+			return &agentdom.AgentChatSession{ID: sessionID, AgentID: agentID, ProjectID: projectID, MemberID: uuid.New()}, nil
+		},
+		findLatestConversationBySession: func(_ context.Context, _ uuid.UUID) (*agentdom.AgentConversation, error) {
+			t.Error("a refused message must not look at the conversation")
+			return nil, nil
+		},
+		createConversation: func(_ context.Context, _ *agentdom.AgentConversation) error {
+			t.Error("a refused message must not create a conversation")
+			return nil
+		},
+		updateChatSession: func(_ context.Context, _ *agentdom.AgentChatSession) error {
+			t.Error("a refused message must not touch the session")
+			return nil
+		},
+	}
+	svc := New(repo, &mockProjectRepo{}, nil, &mockPluginRepo{})
+
+	conv, err := svc.SendChatMessage(context.Background(), projectID, sessionID, uuid.New(), "Hello")
+
+	assert.Nil(t, conv)
 	assert.ErrorIs(t, err, agentdom.ErrChatSessionNotFound)
 }
 

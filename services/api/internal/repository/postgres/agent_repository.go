@@ -551,9 +551,9 @@ const conversationCols = `id, agent_id, project_id, trigger_type, task_id, comme
 // ListConversations returns a paginated list of conversations matching the filter.
 func (r *AgentRepository) ListConversations(ctx context.Context, in agentdom.ListConversationsFilter) ([]*agentdom.AgentConversation, int64, error) {
 	// Build dynamic WHERE clause
-	where := "WHERE 1=1"
-	args := []interface{}{}
-	idx := 1
+	where := "WHERE " + conversationOpenToCaller("$1", "$2")
+	args := []interface{}{in.Caller.ID.String(), in.Caller.IsAgent}
+	idx := 3
 
 	if in.AgentID != nil {
 		where += fmt.Sprintf(" AND agent_id = $%d", idx)
@@ -577,7 +577,7 @@ func (r *AgentRepository) ListConversations(ctx context.Context, in agentdom.Lis
 	}
 
 	var total int64
-	if err := r.db.GetContext(ctx, &total, `SELECT COUNT(*) FROM agent_conversations `+where, args...); err != nil {
+	if err := r.db.GetContext(ctx, &total, `SELECT COUNT(*) FROM agent_conversations c `+where, args...); err != nil {
 		return nil, 0, err
 	}
 
@@ -585,7 +585,7 @@ func (r *AgentRepository) ListConversations(ctx context.Context, in agentdom.Lis
 	copy(orderArgs, args)
 	orderArgs = append(orderArgs, in.Offset, in.Limit)
 	var recs []agentConversationRecord
-	if err := r.db.SelectContext(ctx, &recs, `SELECT `+conversationCols+` FROM agent_conversations `+where+
+	if err := r.db.SelectContext(ctx, &recs, `SELECT `+conversationCols+` FROM agent_conversations c `+where+
 		fmt.Sprintf(` ORDER BY created_at DESC OFFSET $%d LIMIT $%d`, idx, idx+1), orderArgs...); err != nil {
 		return nil, 0, err
 	}
