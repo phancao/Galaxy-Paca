@@ -47,11 +47,13 @@ type userReadRow struct {
 	Email     sql.NullString `db:"email"`
 	OIDCSub   sql.NullString `db:"oidc_sub"`
 	IsService bool           `db:"is_service"`
+	// SPA-18987: why a closed account is closed (migration 000036).
+	DeactivationReason sql.NullString `db:"deactivation_reason"`
 }
 
 // userReadCols and userReadJoin are shared by all read queries.
 const (
-	userReadCols = `users.id, users.username, users.password_hash, users.full_name, users.role_id, users.must_change_password, users.created_at, users.updated_at, users.deleted_at, users.email, users.oidc_sub, users.is_service, gr.name AS role_name`
+	userReadCols = `users.id, users.username, users.password_hash, users.full_name, users.role_id, users.must_change_password, users.created_at, users.updated_at, users.deleted_at, users.email, users.oidc_sub, users.is_service, users.deactivation_reason, gr.name AS role_name`
 	userReadJoin = `JOIN global_roles gr ON gr.id = users.role_id`
 )
 
@@ -69,8 +71,17 @@ func NewUserRepository(db *sqlx.DB) *UserRepository {
 // date plus the total count across all pages.  The built-in agent bot account
 // is excluded because it is an internal system identity, not a real user.
 func (r *UserRepository) List(ctx context.Context, offset, limit int) ([]*userdom.User, int64, error) {
+	return r.list(ctx, offset, limit, false)
+}
+
+// ListIncludingDeactivated is List plus the closed accounts.
+func (r *UserRepository) ListIncludingDeactivated(ctx context.Context, offset, limit int) ([]*userdom.User, int64, error) {
+	return r.list(ctx, offset, limit, true)
+}
+
+func (r *UserRepository) list(ctx context.Context, offset, limit int, deactivated bool) ([]*userdom.User, int64, error) {
 	var total int64
-	if err := r.db.GetContext(ctx, &total, `SELECT COUNT(*) FROM users WHERE deleted_at IS NULL AND username != '_paca_agent_bot'`); err != nil {
+	if err := r.db.GetContext(ctx, &total, `SELECT COUNT(*) FROM users WHERE (deleted_at IS NULL OR $1) AND username != '_paca_agent_bot'`, deactivated); err != nil {
 		return nil, 0, fmt.Errorf("user repo: list count: %w", err)
 	}
 
@@ -79,9 +90,9 @@ func (r *UserRepository) List(ctx context.Context, offset, limit int) ([]*userdo
 		SELECT `+userReadCols+`
 		FROM users
 		`+userReadJoin+`
-		WHERE users.deleted_at IS NULL AND users.username != '_paca_agent_bot'
-		ORDER BY users.created_at ASC
-		OFFSET $1 LIMIT $2`, offset, limit); err != nil {
+		WHERE (users.deleted_at IS NULL OR $3) AND users.username != '_paca_agent_bot'
+		ORDER BY users.created_at ASC, users.id ASC
+		OFFSET $1 LIMIT $2`, offset, limit, deactivated); err != nil {
 		return nil, 0, fmt.Errorf("user repo: list: %w", err)
 	}
 
@@ -174,13 +185,15 @@ func (r *UserRepository) Create(ctx context.Context, u *userdom.User) error {
 // entity freshly loaded by FindByID (reads populate the flag), so the value
 // round-trips; email/oidc_sub stay EXCLUDED — those go through the dedicated
 // SetOIDCIdentity/LinkOIDC writers so a stale entity can never clear a link.
+// deleted_at is excluded for the same reason (SPA-18987): an edit that loaded
+// the account before it was closed must not reopen it.
 func (r *UserRepository) Update(ctx context.Context, u *userdom.User) error {
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE users SET username = $1, password_hash = $2, full_name = $3, role_id = $4,
-		  must_change_password = $5, updated_at = $6, deleted_at = $7, is_service = $8
-		WHERE id = $9`,
+		  must_change_password = $5, updated_at = $6, is_service = $7
+		WHERE id = $8`,
 		u.Username, u.PasswordHash, u.FullName, u.RoleID.String(),
-		u.MustChangePassword, u.UpdatedAt, u.DeletedAt, u.IsService, u.ID.String(),
+		u.MustChangePassword, u.UpdatedAt, u.IsService, u.ID.String(),
 	)
 	if err != nil {
 		return fmt.Errorf("user repo: update: %w", err)
@@ -188,10 +201,11 @@ func (r *UserRepository) Update(ctx context.Context, u *userdom.User) error {
 	return nil
 }
 
-// Delete soft-deletes the user by setting deleted_at.
+// Delete soft-deletes the user by setting deleted_at, as a person's decision:
+// the account stays closed until a person reopens it.
 func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	now := time.Now().UTC()
-	_, err := r.db.ExecContext(ctx, `UPDATE users SET deleted_at = $1 WHERE id = $2 AND deleted_at IS NULL`, now, id.String())
+	_, err := r.db.ExecContext(ctx, `UPDATE users SET deleted_at = $1, deactivation_reason = $2 WHERE id = $3 AND deleted_at IS NULL`, now, userdom.DeactivatedByAdmin, id.String())
 	if err != nil {
 		return fmt.Errorf("user repo: delete: %w", err)
 	}
@@ -217,6 +231,7 @@ func rowToEntity(row *userReadRow) *userdom.User {
 		CreatedAt:          row.CreatedAt,
 		UpdatedAt:          row.UpdatedAt,
 		DeletedAt:          row.DeletedAt,
+		DeactivationReason: row.DeactivationReason.String,
 	}
 }
 

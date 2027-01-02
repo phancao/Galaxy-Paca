@@ -12,6 +12,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -45,7 +46,8 @@ type GalaxyBearerAuthenticator interface {
 // from the trusted Vortex issuer.  Requests without a bearer header, or whose
 // bearer token is not RS256, pass through untouched.  A presented RS256 token
 // that fails verification or maps to no local user is rejected with 401 —
-// fail closed, no fallback to other credential sources.
+// fail closed, no fallback to other credential sources.  While Identity cannot
+// say whether the person is still a member the answer is 503.
 //
 // tenant is the tenant this router serves: auth admits only tokens acting in
 // it, and the resulting claims carry it.
@@ -61,6 +63,10 @@ func GalaxyBearer(auth GalaxyBearerAuthenticator, tenant string, log *slog.Logge
 			user, agentName, err := auth.AuthenticateBearer(r.Context(), presented[0].Raw, r.Method)
 			if err != nil {
 				log.Warn("galaxy bearer: token rejected", "error", err, "path", r.URL.Path, "method", r.Method)
+				if errors.Is(err, domainauth.ErrMembershipUnavailable) {
+					presenter.Error(w, r, err) // 503: the token may be good, try again
+					return
+				}
 				presenter.Error(w, r, apierr.New(apierr.CodeTokenInvalid, "platform bearer token rejected: invalid token, unknown principal, or insufficient scope"))
 				return
 			}

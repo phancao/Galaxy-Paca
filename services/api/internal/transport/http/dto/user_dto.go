@@ -41,8 +41,8 @@ type AdminUpdateUserRequest struct {
 	Role string `json:"role" binding:"omitempty"`
 	// Email / OIDCSub (Galaxy ADR-038, admin-only): set/correct the Vortex
 	// identity link. Empty = leave unchanged (can never clear a link).
-	Email   string `json:"email" binding:"omitempty"`
-	OIDCSub string `json:"oidc_sub" binding:"omitempty"`
+	Email   *string `json:"email" binding:"omitempty"`
+	OIDCSub *string `json:"oidc_sub" binding:"omitempty"`
 	// IsService (Galaxy ADR-038): tri-state — omitted/null leaves the flag
 	// unchanged, true/false sets it.
 	IsService *bool `json:"is_service"`
@@ -74,6 +74,9 @@ type UserResponse struct {
 	OIDCSub string `json:"oidc_sub,omitempty"`
 	// IsService (Galaxy ADR-038): non-human service/bridge account marker.
 	IsService bool `json:"is_service"`
+	// Set on a closed account only; the admin list shows those on request.
+	DeactivatedAt      *time.Time `json:"deactivated_at,omitempty"`
+	DeactivationReason string     `json:"deactivation_reason,omitempty"`
 }
 
 // PagedUsersResponse wraps a list of users with pagination metadata.
@@ -96,5 +99,7 @@ func UserFromEntity(u *userdom.User) UserResponse {
 		Email:              u.Email,
 		OIDCSub:            u.OIDCSub,
 		IsService:          u.IsService,
+		DeactivatedAt:      u.DeletedAt,
+		DeactivationReason: u.DeactivationReason,
 	}
 }

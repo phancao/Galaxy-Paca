@@ -144,6 +144,12 @@ func applyAuthn(w http.ResponseWriter, r *http.Request, tm *jwttoken.Manager, ap
 		if optional {
 			if apiKeyAuthenticator != nil {
 				key, err := apiKeyAuthenticator.Authenticate(r.Context(), tokenStr)
+				if errors.Is(err, domainauth.ErrMembershipUnavailable) {
+					// Not "no": carrying on as an anonymous visitor would
+					// answer a member with somebody else's view.
+					presenter.Error(w, r, err)
+					return r, false
+				}
 				if err == nil {
 					agentID, impErr := resolveAgentImpersonation(r, apiKeyAuthenticator, tokenStr)
 					if impErr != nil {
@@ -166,6 +172,8 @@ func applyAuthn(w http.ResponseWriter, r *http.Request, tm *jwttoken.Manager, ap
 				presenter.Error(w, r, apierr.New(apierr.CodeAPIKeyRevoked, "API key has been revoked"))
 			case errors.Is(err, apikeydom.ErrExpired):
 				presenter.Error(w, r, apierr.New(apierr.CodeAPIKeyExpired, "API key has expired"))
+			case errors.Is(err, domainauth.ErrMembershipUnavailable):
+				presenter.Error(w, r, err)
 			default:
 				presenter.Error(w, r, apierr.New(apierr.CodeTokenInvalid, "invalid or expired API key"))
 			}

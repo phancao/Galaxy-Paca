@@ -25,6 +25,16 @@ const (
 	// does not serve.
 	CodeTenantNotServed Code = "AUTH_TENANT_NOT_SERVED"
 
+	// CodeNotMember represents a person who is not an active member of this
+	// tenant in Vortex.
+	CodeNotMember Code = "AUTH_NOT_MEMBER"
+	// CodeMembershipUnavailable means Vortex could not say whether the person
+	// is a member. The credential is still good: try again.
+	CodeMembershipUnavailable Code = "AUTH_MEMBERSHIP_UNAVAILABLE"
+
+	// CodeUserDeactivated represents an account that only an administrator can
+	// reopen.
+	CodeUserDeactivated Code = "USER_DEACTIVATED"
 	// CodeUserNotFound represents a user that was not found.
 	CodeUserNotFound Code = "USER_NOT_FOUND"
 	// CodeUsernameTaken represents a username that is already taken.
@@ -32,6 +42,9 @@ const (
 	// CodeIdentityTaken indicates the email or oidc_sub is already linked to
 	// another account (Galaxy ADR-038).
 	CodeIdentityTaken Code = "USER_IDENTITY_TAKEN"
+	// CodeIdentityManagedByDirectory indicates a request that tried to set an
+	// account's email or oidc_sub by hand where Vortex owns both (SPA-18928).
+	CodeIdentityManagedByDirectory Code = "USER_IDENTITY_MANAGED_BY_DIRECTORY"
 	// CodeForbidden represents a forbidden action.
 	CodeForbidden Code = "FORBIDDEN"
 	// CodeGlobalRoleNotFound represents a global role that was not found.

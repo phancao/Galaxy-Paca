@@ -13,6 +13,15 @@ const (
 	RoleAdmin = "ADMIN"
 )
 
+// Reasons an account is closed (users.deactivation_reason, migration 000036).
+const (
+	// DeactivatedByIdentity: Identity no longer lists the person as an active
+	// member of this tenant. The only reason that is undone automatically.
+	DeactivatedByIdentity = "identity"
+	// DeactivatedByAdmin: a person closed the account in Paca.
+	DeactivatedByAdmin = "admin"
+)
+
 // User is the core user aggregate.  PasswordHash must never leave the domain
 // boundary; the transport layer uses DTOs without this field.
 type User struct {
@@ -39,4 +48,16 @@ type User struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	DeletedAt *time.Time
+	// DeactivationReason says why a closed account is closed (SPA-18987): one of
+	// the Deactivated… constants, or empty when unknown.
+	DeactivationReason string
+}
+
+// IsVortexPerson reports whether u belongs to a person in Vortex, so that
+// Identity can be asked about them. Service accounts do not, nor do accounts
+// never linked to Vortex (the break-glass administrator) or linked to a subject
+// that is no Vortex user id: Identity only knows people by their UUID.
+func (u *User) IsVortexPerson() bool {
+	id, err := uuid.Parse(u.OIDCSub)
+	return err == nil && id.String() == u.OIDCSub && !u.IsService
 }

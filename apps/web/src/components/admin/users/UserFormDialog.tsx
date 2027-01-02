@@ -30,6 +30,7 @@ import {
 	usersQueryOptions,
 } from "@/lib/admin-api";
 import { ApiErrorCode, getApiErrorCode } from "@/lib/api-error";
+import { authConfigQueryOptions } from "@/lib/auth-api";
 import { validateUsername } from "@/lib/auth-validation";
 import { generatePassword } from "@/lib/generate-password";
 
@@ -61,6 +62,10 @@ export function UserFormDialog({
 	const [copied, setCopied] = useState(false);
 
 	const { data: roles = [] } = useQuery(globalRolesQueryOptions);
+	const { data: authConfig } = useQuery(authConfigQueryOptions);
+	// Where Vortex owns email and the Vortex ID, the API refuses them from
+	// anyone here, so they are shown but never sent (SPA-18928).
+	const identityManaged = authConfig?.identity_managed_by_directory ?? false;
 
 	const reset = () => {
 		setUsername(user?.username ?? "");
@@ -139,6 +144,9 @@ export function UserFormDialog({
 			const messages: Partial<Record<string, string>> = {
 				[ApiErrorCode.UserNotFound]: t("users.formDialog.errors.userNotFound"),
 				[ApiErrorCode.Forbidden]: t("users.formDialog.errors.forbidden"),
+				[ApiErrorCode.IdentityManagedByDirectory]: t(
+					"users.formDialog.identityManagedHint",
+				),
 				[ApiErrorCode.InternalError]: t(
 					"users.formDialog.errors.internalError",
 				),
@@ -321,6 +329,46 @@ export function UserFormDialog({
 							</SelectContent>
 						</Select>
 					</div>
+
+					{user && identityManaged ? (
+						<div className="flex flex-col gap-3">
+							{[
+								{
+									id: "user-email",
+									label: t("users.formDialog.emailLabel"),
+									value: user.email,
+								},
+								{
+									id: "user-vortex-id",
+									label: t("users.formDialog.vortexIdLabel"),
+									value: user.oidc_sub,
+								},
+							].map((field) => (
+								<div key={field.id} className="flex flex-col gap-1.5">
+									<Label
+										htmlFor={field.id}
+										className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+									>
+										{field.label}
+									</Label>
+									<Input
+										id={field.id}
+										readOnly
+										value={field.value ?? ""}
+										placeholder={t("users.formDialog.identityNotLinked")}
+										aria-describedby="user-identity-hint"
+										className="bg-muted text-muted-foreground"
+									/>
+								</div>
+							))}
+							<p
+								id="user-identity-hint"
+								className="text-xs text-muted-foreground"
+							>
+								{t("users.formDialog.identityManagedHint")}
+							</p>
+						</div>
+					) : null}
 
 					{error ? (
 						<div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">

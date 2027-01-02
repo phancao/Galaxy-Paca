@@ -409,9 +409,11 @@ func TestLoad_PluginManagement(t *testing.T) {
 	oidc := map[string]string{
 		"OIDC_ISSUER": "https://portal.example.test", "OIDC_CLIENT_ID": "paca", "OIDC_CLIENT_SECRET": "s",
 		"OIDC_REDIRECT_URL": "https://paca.example.test/callback", "OIDC_TENANT": "galaxy",
+		"GALAXY_INTERNAL_SERVICE_SECRET": "service-secret",
 	}
 	bearer := map[string]string{
 		"GALAXY_TRUSTED_ISSUER": "https://portal.example.test", "GALAXY_BEARER_AUDIENCE": "aud", "OIDC_TENANT": "galaxy",
+		"GALAXY_INTERNAL_SERVICE_SECRET": "service-secret",
 	}
 	for _, c := range []struct {
 		name                  string

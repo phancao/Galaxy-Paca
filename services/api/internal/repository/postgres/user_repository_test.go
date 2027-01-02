@@ -44,7 +44,8 @@ func openUserRepoTestDB(t *testing.T) (*sqlx.DB, uuid.UUID) {
 			deleted_at DATETIME,
 			email TEXT,
 			oidc_sub TEXT,
-			is_service INTEGER NOT NULL DEFAULT 0
+			is_service INTEGER NOT NULL DEFAULT 0,
+			deactivation_reason TEXT
 		);
 		CREATE UNIQUE INDEX uni_users_username_active ON users (username) WHERE deleted_at IS NULL;
 		CREATE UNIQUE INDEX uni_users_email ON users (email) WHERE email IS NOT NULL;

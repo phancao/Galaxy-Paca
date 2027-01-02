@@ -10,7 +10,10 @@ import {
 	SidebarProvider,
 	SidebarTrigger,
 } from "@/components/ui/sidebar";
-import { isPasswordChangeRequired } from "@/lib/api-error";
+import {
+	isMembershipUnavailable,
+	isPasswordChangeRequired,
+} from "@/lib/api-error";
 import {
 	currentUserOptionalQueryOptions,
 	currentUserQueryOptions,
@@ -31,6 +34,7 @@ export const Route = createFileRoute("/_authenticated")({
 					if (isPasswordChangeRequired(err)) {
 						throw redirect({ to: "/change-password" });
 					}
+					if (isMembershipUnavailable(err)) throw err; // error page with Retry
 					return null;
 				});
 
@@ -47,6 +51,7 @@ export const Route = createFileRoute("/_authenticated")({
 				if (isPasswordChangeRequired(err)) {
 					throw redirect({ to: "/change-password" });
 				}
+				if (isMembershipUnavailable(err)) throw err; // error page with Retry
 				return null;
 			});
 

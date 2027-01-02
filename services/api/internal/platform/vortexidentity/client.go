@@ -45,7 +45,8 @@ type User struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
 	// Tenants are the codes of the user's ACTIVE tenant memberships
-	// (ADR-058 Đợt 4).
+	// (ADR-058 Đợt 4). Nil means the answer did not carry the list at all,
+	// which is not the same as belonging nowhere (an empty list).
 	Tenants []string `json:"tenants"`
 }
 
@@ -67,6 +68,33 @@ func (u *User) MemberOf(tenant string) bool {
 		}
 	}
 	return false
+}
+
+// ErrMembershipsMissing means identity answered without the person's tenants.
+var ErrMembershipsMissing = errors.New("vortexidentity: identity's answer carries no tenant list")
+
+// Membership reads a LookupUser result as an answer to "may this person use
+// tenant right now?". Only an answer counts as "no": a person identity does not
+// list, one who is not active, or one without a membership in tenant. Everything
+// else that is not a "yes" is an error, never a "no" (SPA-18987).
+//
+// An empty tenant is the nameless tenant of a deployment that has only one;
+// there is no membership to compare, so the account status decides.
+func Membership(u *User, err error, tenant string) (bool, error) {
+	switch {
+	case errors.Is(err, ErrUnknownUser):
+		return false, nil
+	case err != nil:
+		return false, err
+	case !u.Active():
+		return false, nil
+	case tenant == "":
+		return true, nil
+	case u.Tenants == nil:
+		return false, ErrMembershipsMissing
+	default:
+		return u.MemberOf(tenant), nil
+	}
 }
 
 // Client calls identity's internal API.

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	userdom "github.com/Paca-AI/api/internal/domain/user"
+	"github.com/Paca-AI/api/internal/platform/vortexidentity"
 )
 
 // deactivatedStore holds one soft-deleted user linked to "sub-1".
@@ -24,16 +25,19 @@ type deactivatedStore struct {
 
 func newDeactivatedStore() *deactivatedStore {
 	deletedAt := time.Now()
-	return &deactivatedStore{user: userdom.User{ID: uuid.New(), Username: "alice", DeletedAt: &deletedAt}}
+	return &deactivatedStore{user: userdom.User{
+		ID: uuid.New(), Username: "alice", OIDCSub: "sub-1",
+		DeletedAt: &deletedAt, DeactivationReason: userdom.DeactivatedByIdentity,
+	}}
 }
 
 func (s *deactivatedStore) FindByOIDCSubIncludingDeleted(context.Context, string) (*userdom.User, error) {
 	return &s.user, nil
 }
 
-func (s *deactivatedStore) Restore(context.Context, uuid.UUID) error {
+func (s *deactivatedStore) ReopenByIdentity(context.Context, uuid.UUID) (bool, error) {
 	s.restored = true
-	return nil
+	return true, nil
 }
 
 var reactivated = UserChanged{UserID: "sub-1", Status: "active"}
@@ -47,7 +51,7 @@ func newTestService(store UserStore) *Service {
 func TestRestore_IdentityUnreachableIsAnError(t *testing.T) {
 	store := newDeactivatedStore()
 	svc := newTestService(store)
-	svc.confirmActive = func(context.Context, string) (bool, error) { return false, errors.New("timeout") }
+	svc.lookup = func(context.Context, string) (*vortexidentity.User, error) { return nil, errors.New("timeout") }
 
 	if outcome, err := svc.ApplyUserChanged(context.Background(), reactivated); err == nil {
 		t.Fatalf("got outcome %q without an error", outcome)
@@ -56,7 +60,9 @@ func TestRestore_IdentityUnreachableIsAnError(t *testing.T) {
 		t.Fatal("restored a user identity did not confirm")
 	}
 
-	svc.confirmActive = func(context.Context, string) (bool, error) { return true, nil }
+	svc.lookup = func(context.Context, string) (*vortexidentity.User, error) {
+		return &vortexidentity.User{ID: "sub-1", Status: "active"}, nil
+	}
 	outcome, err := svc.ApplyUserChanged(context.Background(), reactivated)
 	if err != nil || outcome != OutcomeRestored || !store.restored {
 		t.Fatalf("retry: outcome %q, err %v, restored %v", outcome, err, store.restored)

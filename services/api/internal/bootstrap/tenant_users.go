@@ -1,13 +1,17 @@
 package bootstrap
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/Paca-AI/api/internal/apierr"
+	domainauth "github.com/Paca-AI/api/internal/domain/auth"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
 )
 
@@ -41,6 +45,12 @@ import (
 // tenant_admin.go's job and it refuses SUPER_ADMIN; `is_service` rows are
 // skipped by the reconciler that owns that rule, which is where it can see the
 // whole picture.
+
+// memberGate is what the user plane needs of *membership.Gate.
+type memberGate interface {
+	Check(ctx context.Context, u *userdom.User) error
+	Reopen(ctx context.Context, subject string) (*userdom.User, error)
+}
 
 type tenantUsersHandler struct {
 	h *tenantAdminHandler // shares the secret check and the tenant lookup
@@ -112,10 +122,16 @@ func (u *tenantUsersHandler) list(w http.ResponseWriter, r *http.Request) {
 		page = 1
 	}
 	size, _ := strconv.Atoi(q.Get("page_size"))
-	if size < 1 || size > 200 {
+	// The service clamps anything above 100 to 20; answering with a page_size
+	// that was not used would make the caller skip people.
+	if size < 1 || size > 100 {
 		size = 100
 	}
-	users, total, err := app.userService.List(r.Context(), page, size)
+	list := app.userService.List
+	if q.Get("include_deactivated") == "true" {
+		list = app.userService.ListIncludingDeactivated
+	}
+	users, total, err := list(r.Context(), page, size)
 	if err != nil {
 		writeEnvelope(w, http.StatusInternalServerError, nil, "LIST_FAILED", err.Error())
 		return
@@ -156,19 +172,46 @@ func (u *tenantUsersHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	created, err := app.userService.Create(r.Context(), userdom.CreateInput{
-		Username:  strings.TrimSpace(in.Username),
-		Password:  in.Password,
-		FullName:  in.FullName,
-		Role:      role,
-		Email:     strings.TrimSpace(in.Email),
-		OIDCSub:   strings.TrimSpace(in.OIDCSub),
-		IsService: in.IsService != nil && *in.IsService,
+		Username:      strings.TrimSpace(in.Username),
+		Password:      in.Password,
+		FullName:      in.FullName,
+		Role:          role,
+		Email:         strings.TrimSpace(in.Email),
+		OIDCSub:       strings.TrimSpace(in.OIDCSub),
+		IsService:     in.IsService != nil && *in.IsService,
+		FromDirectory: true,
 	})
+	if errors.Is(err, userdom.ErrDeactivated) && app.membership != nil {
+		// The person had an account here. If it was closed because they had
+		// left, they get it back; the gate asks Identity itself.
+		u.reopen(w, r, app, strings.TrimSpace(in.OIDCSub))
+		return
+	}
 	if err != nil {
-		writeEnvelope(w, http.StatusConflict, nil, "CREATE_FAILED", err.Error())
+		writeEnvelope(w, http.StatusConflict, nil, conflictCode(err, "CREATE_FAILED"), err.Error())
 		return
 	}
 	writeEnvelope(w, http.StatusOK, userView(created), "", "")
+}
+
+func (u *tenantUsersHandler) reopen(w http.ResponseWriter, r *http.Request, app *tenantApp, subject string) {
+	reopened, err := app.membership.Reopen(r.Context(), subject)
+	if err != nil {
+		u.refuseMembership(w, err, "REOPEN_FAILED")
+		return
+	}
+	view := userView(reopened)
+	view["reopened"] = true
+	writeEnvelope(w, http.StatusOK, view, "", "")
+}
+
+// refuseMembership answers an error of the membership gate.
+func (u *tenantUsersHandler) refuseMembership(w http.ResponseWriter, err error, fallback string) {
+	status := http.StatusConflict
+	if errors.Is(err, domainauth.ErrMembershipUnavailable) {
+		status = http.StatusServiceUnavailable
+	}
+	writeEnvelope(w, status, nil, conflictCode(err, fallback), err.Error())
 }
 
 func (u *tenantUsersHandler) update(w http.ResponseWriter, r *http.Request) {
@@ -190,17 +233,40 @@ func (u *tenantUsersHandler) update(w http.ResponseWriter, r *http.Request) {
 			"role is set via /internal/tenant-admin, not here")
 		return
 	}
+	email, sub := strings.TrimSpace(in.Email), strings.TrimSpace(in.OIDCSub)
 	updated, err := app.userService.AdminUpdate(r.Context(), id, userdom.AdminUpdateInput{
-		FullName:  in.FullName,
-		Email:     strings.TrimSpace(in.Email),
-		OIDCSub:   strings.TrimSpace(in.OIDCSub),
-		IsService: in.IsService,
+		FullName:      in.FullName,
+		Email:         &email,
+		OIDCSub:       &sub,
+		IsService:     in.IsService,
+		FromDirectory: true,
 	})
 	if err != nil {
-		writeEnvelope(w, http.StatusConflict, nil, "UPDATE_FAILED", err.Error())
+		writeEnvelope(w, http.StatusConflict, nil, conflictCode(err, "UPDATE_FAILED"), err.Error())
 		return
 	}
 	writeEnvelope(w, http.StatusOK, userView(updated), "", "")
+}
+
+// conflictCode names the refusals the directory sync acts on with the same
+// codes the admin API uses: a taken username means "try the next one", a taken
+// identity or a closed account means "skip this person". Anything else keeps
+// fallback.
+func conflictCode(err error, fallback string) string {
+	switch {
+	case errors.Is(err, userdom.ErrUsernameTaken):
+		return string(apierr.CodeUsernameTaken)
+	case errors.Is(err, userdom.ErrIdentityTaken):
+		return string(apierr.CodeIdentityTaken)
+	case errors.Is(err, userdom.ErrDeactivated):
+		return string(apierr.CodeUserDeactivated)
+	case errors.Is(err, domainauth.ErrNotMember):
+		return string(apierr.CodeNotMember)
+	case errors.Is(err, domainauth.ErrMembershipUnavailable):
+		return string(apierr.CodeMembershipUnavailable)
+	default:
+		return fallback
+	}
 }
 
 func (u *tenantUsersHandler) softDelete(w http.ResponseWriter, r *http.Request) {
@@ -214,11 +280,50 @@ func (u *tenantUsersHandler) softDelete(w http.ResponseWriter, r *http.Request) 
 		writeEnvelope(w, http.StatusBadRequest, nil, "INVALID_BODY", "id must be a uuid")
 		return
 	}
+	if q.Get("reason") == userdom.DeactivatedByIdentity {
+		u.closeByIdentity(w, r, app, id)
+		return
+	}
 	if err := app.userService.Delete(r.Context(), id); err != nil {
 		writeEnvelope(w, http.StatusConflict, nil, "DELETE_FAILED", err.Error())
 		return
 	}
 	writeEnvelope(w, http.StatusOK, map[string]any{"id": id.String(), "deleted": true}, "", "")
+}
+
+// closeByIdentity closes an account because its owner is no member here. The
+// caller's list may be old by now, so Identity is asked again: a member is never
+// closed, and neither is anyone while Identity does not answer. An account that
+// is not linked to a Vortex person cannot be judged and is refused.
+func (u *tenantUsersHandler) closeByIdentity(w http.ResponseWriter, r *http.Request, app *tenantApp, id uuid.UUID) {
+	if app.membership == nil {
+		writeEnvelope(w, http.StatusConflict, nil, "MEMBERSHIP_NOT_CONFIGURED", "this deployment has no Vortex identity to ask")
+		return
+	}
+	x, err := app.userService.GetByID(r.Context(), id)
+	if err != nil {
+		writeEnvelope(w, http.StatusConflict, nil, "DELETE_FAILED", err.Error())
+		return
+	}
+	if !x.IsVortexPerson() {
+		writeEnvelope(w, http.StatusConflict, nil, "NOT_A_VORTEX_PERSON", "the account is not linked to a Vortex person")
+		return
+	}
+	err = app.membership.Check(r.Context(), x)
+	if err == nil {
+		writeEnvelope(w, http.StatusConflict, nil, "STILL_A_MEMBER", "Identity lists the person as a member of this tenant")
+		return
+	}
+	if !errors.Is(err, domainauth.ErrNotMember) {
+		u.refuseMembership(w, err, "DELETE_FAILED")
+		return
+	}
+	changed, err := app.userService.DeactivateByIdentity(r.Context(), id)
+	if err != nil {
+		writeEnvelope(w, http.StatusConflict, nil, "DELETE_FAILED", err.Error())
+		return
+	}
+	writeEnvelope(w, http.StatusOK, map[string]any{"id": id.String(), "deleted": changed}, "", "")
 }
 
 // userView is the shape both reconcilers read. PasswordHash never leaves the
@@ -233,6 +338,8 @@ func userView(x *userdom.User) map[string]any {
 		"oidc_sub":   x.OIDCSub,
 		"is_service": x.IsService,
 		"deleted_at": x.DeletedAt,
+
+		"deactivation_reason": x.DeactivationReason,
 	}
 }
 

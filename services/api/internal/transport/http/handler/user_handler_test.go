@@ -87,6 +87,16 @@ func (m *mockUserSvc) ChangeMyPassword(ctx context.Context, id uuid.UUID, curren
 	return nil
 }
 
+func (m *mockUserSvc) DeactivateByIdentity(context.Context, uuid.UUID) (bool, error) {
+	return false, errors.New("mock: not configured")
+}
+func (m *mockUserSvc) Reactivate(context.Context, uuid.UUID) (*domainuser.User, error) {
+	return nil, errors.New("mock: not configured")
+}
+func (m *mockUserSvc) ListIncludingDeactivated(context.Context, int, int) ([]*domainuser.User, int64, error) {
+	return nil, 0, errors.New("mock: not configured")
+}
+
 // verify mock satisfies the interface at compile time
 var _ domainuser.Service = (*mockUserSvc)(nil)
 

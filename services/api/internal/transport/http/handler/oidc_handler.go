@@ -263,6 +263,11 @@ func (h *OIDCHandler) completeLogin(w http.ResponseWriter, r *http.Request, clai
 			presenter.Error(w, r, apierr.New(apierr.CodeUnauthenticated, "no local account for this identity and auto-provisioning is disabled"))
 			return
 		}
+		if errors.Is(err, domainauth.ErrNotMember) || errors.Is(err, domainauth.ErrMembershipUnavailable) || errors.Is(err, userdom.ErrDeactivated) {
+			h.log.Warn("oidc: sign-in refused", "error", err)
+			presenter.Error(w, r, err)
+			return
+		}
 		h.log.Error("oidc: user resolution failed", "error", err)
 		presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "could not resolve user account"))
 		return

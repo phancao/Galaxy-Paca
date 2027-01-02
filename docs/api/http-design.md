@@ -115,12 +115,13 @@ These routes already exist in the Go API service.
 | `GET` | `/api/v1/users/me` | Access token (fresh) | Return the authenticated caller's own profile. |
 | `PATCH` | `/api/v1/users/me` | Access token (fresh) | Update mutable profile fields (`full_name`) for the caller. |
 | `GET` | `/api/v1/users/me/global-permissions` | Access token (fresh) | Return the authenticated caller's effective global permissions. |
-| `GET` | `/api/v1/admin/users` | Access token (fresh) + `users.read` | List all users with pagination. |
+| `GET` | `/api/v1/admin/users` | Access token (fresh) + `users.read` | List all users with pagination. `include_deactivated=true` adds closed accounts. |
 | `POST` | `/api/v1/admin/users` | Access token (fresh) + `users.write` | Create a new user account. Sets `must_change_password = true`. |
 | `GET` | `/api/v1/admin/users/:userId` | Access token (fresh) + `users.read` | Get a user profile by ID. |
 | `PATCH` | `/api/v1/admin/users/:userId` | Access token (fresh) + `users.write` | Update a user's `full_name` or `role`. |
 | `PATCH` | `/api/v1/admin/users/:userId/password` | Access token (fresh) + `users.write` | Admin password reset. Sets `must_change_password = true`. |
 | `DELETE` | `/api/v1/admin/users/:userId` | Access token (fresh) + `users.delete` | Soft-delete a user account. |
+| `POST` | `/api/v1/admin/users/:userId/reactivate` | Access token (fresh) + `users.delete` | Reopen a closed account, whatever it was closed for. |
 | `GET` | `/api/v1/admin/global-roles` | Access token (fresh) + `global_roles.read` | List available global roles and permissions. |
 | `POST` | `/api/v1/admin/global-roles` | Access token (fresh) + `global_roles.write` | Create a new global role definition. |
 | `PATCH` | `/api/v1/admin/global-roles/:roleId` | Access token (fresh) + `global_roles.write` | Update a global role definition. |
@@ -420,6 +421,8 @@ Error codes:
 | Code | HTTP | Meaning |
 |---|---|---|
 | `USER_USERNAME_TAKEN` | 409 | Username already in use. |
+| `USER_IDENTITY_TAKEN` | 409 | `email` or `oidc_sub` already belongs to another account. |
+| `USER_IDENTITY_MANAGED_BY_DIRECTORY` | 403 | The body sets `email` or `oidc_sub` on a deployment with Vortex sign-in. See below. |
 
 ### `GET /api/v1/admin/users/:userId`
 
@@ -443,6 +446,18 @@ Request body:
   "role": "ADMIN"
 }
 ```
+
+On a deployment with Vortex sign-in (`OIDC_ISSUER` or `GALAXY_TRUSTED_ISSUER`
+set), an account's `email` and `oidc_sub` come only from Identity: the directory
+sync (`/internal/tenant-users`), the person's own first sign-in, and nothing
+else. A create or update that names either field is refused whole with `403
+USER_IDENTITY_MANAGED_BY_DIRECTORY`, whatever the credential (session, API key,
+bearer token, MCP). Change them in Vortex Admin instead. `GET
+/api/v1/auth/config` says whether the rule is on in
+`identity_managed_by_directory`.
+
+Without Vortex sign-in an admin may still set both, on create and on update; an
+empty string leaves the stored value unchanged.
 
 ### `PATCH /api/v1/admin/users/:userId/password`
 

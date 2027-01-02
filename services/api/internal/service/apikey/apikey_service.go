@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	apikeydom "github.com/Paca-AI/api/internal/domain/apikey"
+	userdom "github.com/Paca-AI/api/internal/domain/user"
 )
 
 const (
@@ -22,6 +24,19 @@ const (
 	displayPrefLen = 8  // first N hex chars stored for display
 	maxNameLen     = 100
 )
+
+// OwnerFinder loads the open account a key belongs to, or userdom.ErrNotFound.
+// Implemented by the postgres UserRepository.
+type OwnerFinder interface {
+	FindByID(ctx context.Context, id uuid.UUID) (*userdom.User, error)
+}
+
+// MembershipChecker says whether the owner may use this tenant now, and may
+// recall a recent "yes" while Identity does not answer. Implemented by
+// *membership.Gate.
+type MembershipChecker interface {
+	CheckOrRecall(ctx context.Context, u *userdom.User) error
+}
 
 // Service is the concrete implementation of apikeydom.Service.
 type Service struct {
@@ -36,6 +51,36 @@ type Service struct {
 	// key names the database that can recognise it. Empty on a
 	// single-tenant deployment, which keeps the original key shape.
 	tenant string
+
+	owners     OwnerFinder
+	membership MembershipChecker // nil: nobody to ask (no Vortex)
+}
+
+// WithOwners makes a key work only while its owner's account is open and, when
+// membership is not nil, only while the owner is a member of this tenant
+// (SPA-18987). Returns the receiver for fluent wiring.
+func (s *Service) WithOwners(owners OwnerFinder, membership MembershipChecker) *Service {
+	s.owners = owners
+	s.membership = membership
+	return s
+}
+
+// checkOwner refuses a key whose owner may not use this tenant any more.
+func (s *Service) checkOwner(ctx context.Context, key *apikeydom.APIKey) error {
+	if s.owners == nil {
+		return nil
+	}
+	owner, err := s.owners.FindByID(ctx, key.UserID)
+	if errors.Is(err, userdom.ErrNotFound) {
+		return apikeydom.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("api key svc: read owner: %w", err)
+	}
+	if s.membership == nil {
+		return nil
+	}
+	return s.membership.CheckOrRecall(ctx, owner)
 }
 
 // New returns a configured API key Service.
@@ -161,6 +206,10 @@ func (s *Service) Authenticate(ctx context.Context, rawKey string) (*apikeydom.A
 	}
 	if key.ExpiresAt != nil && time.Now().After(*key.ExpiresAt) {
 		return nil, apikeydom.ErrExpired
+	}
+
+	if err := s.checkOwner(ctx, key); err != nil {
+		return nil, err
 	}
 
 	// Best-effort last_used_at update — ignore errors.

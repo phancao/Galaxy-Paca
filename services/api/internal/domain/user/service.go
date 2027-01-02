@@ -23,6 +23,11 @@ type CreateInput struct {
 	OIDCSub string
 	// IsService (Galaxy ADR-038): non-human service/bridge account marker.
 	IsService bool
+	// FromDirectory marks the platform's directory sync as the caller. Only
+	// the sync door (/internal/tenant-users) sets it; leaving it false is the
+	// safe default, because on a deployment with Vortex sign-in nobody else
+	// may supply Email or OIDCSub (SPA-18928).
+	FromDirectory bool
 }
 
 // UpdateProfileInput carries the self-service fields a user may change on
@@ -37,12 +42,15 @@ type AdminUpdateInput struct {
 	FullName string
 	Role     string
 	// Email / OIDCSub (Galaxy ADR-038): set or correct the Vortex identity
-	// link. Empty leaves the stored value untouched — this input can never
-	// CLEAR a link, only set/replace it.
-	Email   string
-	OIDCSub string
+	// link. Nil means the caller did not send the field. An empty string
+	// leaves the stored value untouched — this input can never CLEAR a link,
+	// only set/replace it.
+	Email   *string
+	OIDCSub *string
 	// IsService (Galaxy ADR-038): tri-state — nil leaves the flag unchanged.
 	IsService *bool
+	// FromDirectory: see CreateInput.FromDirectory.
+	FromDirectory bool
 }
 
 // Service defines the user use-case contract.
@@ -64,5 +72,13 @@ type Service interface {
 	// currentPassword against the stored hash, then replaces it with
 	// newPassword and clears MustChangePassword.
 	ChangeMyPassword(ctx context.Context, id uuid.UUID, currentPassword, newPassword string) error
+	// Delete closes the account on a person's decision (DeactivatedByAdmin).
 	Delete(ctx context.Context, id uuid.UUID) error
+	// DeactivateByIdentity closes the account because Identity no longer lists
+	// the person here. It reports whether it changed anything.
+	DeactivateByIdentity(ctx context.Context, id uuid.UUID) (bool, error)
+	// Reactivate reopens a closed account on a person's decision.
+	Reactivate(ctx context.Context, id uuid.UUID) (*User, error)
+	// ListIncludingDeactivated is List plus the closed accounts.
+	ListIncludingDeactivated(ctx context.Context, page, pageSize int) ([]*User, int64, error)
 }

@@ -143,7 +143,11 @@ func (h *UserHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 		pageSize = 20
 	}
 
-	users, total, err := h.svc.List(r.Context(), page, pageSize)
+	list := h.svc.List
+	if r.URL.Query().Get("include_deactivated") == "true" {
+		list = h.svc.ListIncludingDeactivated
+	}
+	users, total, err := list(r.Context(), page, pageSize)
 	if err != nil {
 		presenter.Error(w, r, err)
 		return
@@ -233,7 +237,7 @@ func (h *UserHandler) AdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if !middleware.BindJSON(w, r, &req) {
 		return
 	}
-	if req.Email != "" && !strings.Contains(req.Email, "@") {
+	if req.Email != nil && *req.Email != "" && !strings.Contains(*req.Email, "@") {
 		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, "email must be a valid address"))
 		return
 	}
@@ -267,6 +271,25 @@ func (h *UserHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	presenter.NoContent(w)
+}
+
+// ReactivateUser handles POST /admin/users/:userId/reactivate — reopens a closed
+// account, whatever it was closed for. It is the only way back for an account an
+// admin closed (SPA-18987).
+func (h *UserHandler) ReactivateUser(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "userId"))
+	if err != nil {
+		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, "invalid user id"))
+		return
+	}
+
+	u, err := h.svc.Reactivate(r.Context(), id)
+	if err != nil {
+		presenter.Error(w, r, err)
+		return
+	}
+
+	presenter.OK(w, r, dto.UserFromEntity(u))
 }
 
 // ResetPassword handles PATCH /admin/users/:userId/password — resets a user's password.

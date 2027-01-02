@@ -98,7 +98,8 @@ func (g *replayGuard) finish(id string, applied bool) {
 }
 
 // UserChangeApplier applies a verified user.changed event to the local user
-// mirror.  Satisfied by nexussync.Service.
+// mirror.  Satisfied by nexussync.Service (one tenant) and
+// nexussync.EveryTenant (all tenants this process serves).
 type UserChangeApplier interface {
 	ApplyUserChanged(ctx context.Context, evt nexussync.UserChanged) (nexussync.Outcome, error)
 }
@@ -118,6 +119,12 @@ type NexusWebhookHandler struct {
 // caller must not construct the handler with an empty secret.
 func NewNexusWebhookHandler(secret []byte, sync UserChangeApplier, log *slog.Logger) *NexusWebhookHandler {
 	return &NexusWebhookHandler{secret: secret, sync: sync, log: log, replay: newReplayGuard()}
+}
+
+// WithApplier replaces what events are applied to. Bootstrap calls it on the
+// primary's handler once every tenant exists, before the server starts.
+func (h *NexusWebhookHandler) WithApplier(sync UserChangeApplier) {
+	h.sync = sync
 }
 
 // Handle handles POST /v1/nexus/webhook (ADR-040 §3.3): it verifies the HMAC
@@ -197,7 +204,7 @@ func (h *NexusWebhookHandler) handleUserChanged(w http.ResponseWriter, r *http.R
 	}
 
 	switch outcome {
-	case nexussync.OutcomeNotProvisioned, nexussync.OutcomeNoChange:
+	case nexussync.OutcomeNotProvisioned, nexussync.OutcomeNoChange, nexussync.OutcomeConflict:
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"skipped": string(outcome)})
 	default:
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"applied": string(outcome)})

@@ -143,6 +143,8 @@ Manual checklist (in order):
   [ ] 1. Vortex identity: register OAuth client id 'paca-${TENANT}'
          (redirect URL https://${DOMAIN}/api/v1/auth/oidc/callback), then
          paste the issued secret into OIDC_CLIENT_SECRET in ${ENV_FILE}.
+         Put the platform's INTERNAL_SERVICE_SECRET into
+         GALAXY_INTERNAL_SERVICE_SECRET there; the API needs it to start.
   [ ] 2. Cloudflare tunnel: add ingress hostname ${DOMAIN}
          -> service http://${GATEWAY_ALIAS}:80 (galaxy-cloudflared-tunnel
          config; the gateway's galaxy_network alias is ${GATEWAY_ALIAS}).

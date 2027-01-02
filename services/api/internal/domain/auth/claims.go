@@ -17,6 +17,10 @@ type Claims struct {
 	// Propagated through refresh-token rotation to preserve the original
 	// session lifetime preference.
 	RememberMe bool `json:"rme"`
+	// SignedInAt is when the session began. Carried unchanged through every
+	// rotation of the refresh token, it bounds the whole session (SPA-18987).
+	// Only refresh tokens have it; nil on those issued before it existed.
+	SignedInAt *jwt.NumericDate `json:"sia,omitempty"`
 	// MustChangePassword is true when the user is required to change their
 	// password before accessing any other endpoint (e.g. after admin creation
 	// or admin password reset).

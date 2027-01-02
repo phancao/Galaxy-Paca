@@ -16,4 +16,12 @@ var (
 	// ErrSessionInvalidated is returned when the token's session family has
 	// been explicitly revoked (e.g. due to detected token reuse or logout).
 	ErrSessionInvalidated = errors.New("session has been invalidated")
+
+	// ErrNotMember is returned when Identity answered that the person is not an
+	// active member of this tenant (SPA-18987).
+	ErrNotMember = errors.New("not an active member of this workspace")
+
+	// ErrMembershipUnavailable is returned when Identity could not say whether
+	// the person is a member. It is not a refusal: the caller may try again.
+	ErrMembershipUnavailable = errors.New("membership could not be checked, try again shortly")
 )

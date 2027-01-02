@@ -30,6 +30,7 @@ func TestLoad_BearerAudience(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			setMinimalEnv(t)
+			t.Setenv("GALAXY_INTERNAL_SERVICE_SECRET", "service-secret")
 			t.Setenv("OIDC_TENANT", "galaxy")
 			t.Setenv("GALAXY_TRUSTED_ISSUER", tc.issuer)
 			t.Setenv("GALAXY_BEARER_AUDIENCE", tc.audience)
@@ -66,6 +67,7 @@ func TestLoad_BearerTenant(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setMinimalEnv(t)
+			t.Setenv("GALAXY_INTERNAL_SERVICE_SECRET", "service-secret")
 			t.Setenv("GALAXY_TRUSTED_ISSUER", "http://vortex-identity:8086")
 			t.Setenv("GALAXY_BEARER_AUDIENCE", "paca-api")
 			t.Setenv("OIDC_TENANT", tc.oidcTenant)

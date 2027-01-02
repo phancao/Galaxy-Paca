@@ -43,6 +43,7 @@ import (
 	componentsvc "github.com/Paca-AI/api/internal/service/component"
 	galaxyauthsvc "github.com/Paca-AI/api/internal/service/galaxyauth"
 	globalrolesvc "github.com/Paca-AI/api/internal/service/globalrole"
+	membershipsvc "github.com/Paca-AI/api/internal/service/membership"
 	nexussyncsvc "github.com/Paca-AI/api/internal/service/nexussync"
 	notificationsvc "github.com/Paca-AI/api/internal/service/notification"
 	pluginsvc "github.com/Paca-AI/api/internal/service/plugin"
@@ -90,15 +91,20 @@ type tenantApp struct {
 	handler http.Handler
 	// users / globalRoles are this tenant's OWN repositories, exposed only so
 	// the platform bootstrap route (tenant_admin.go) can appoint a tenant's
-	// first admin without opening a second connection to its database. Nothing
-	// else may reach across tenants through them.
+	// first admin without opening a second connection to its database, and so
+	// the identity webhook can close a person's account in every tenant
+	// (nexussync.EveryTenant). Nothing else may reach across tenants through
+	// them.
 	users       *pgRepo.UserRepository
 	globalRoles *pgRepo.GlobalRoleRepository
 	// userService is the SAME use-case the admin API uses, borrowed by the
 	// platform user plane (tenant_users.go) so both go through one set of
 	// invariants rather than two that can drift.
-	userService          userdom.Service
+	userService userdom.Service
+	// membership asks Identity about this tenant's people; nil without Vortex.
+	membership           memberGate
 	oidc                 *handler.OIDCHandler
+	nexusWebhook         *handler.NexusWebhookHandler // nil when no webhook secret is set
 	publisher            *messaging.Publisher
 	activityConsumer     *worker.ActivityConsumer
 	notificationConsumer *worker.NotificationConsumer
@@ -152,6 +158,16 @@ func New(cfg *config.Config) (*App, error) {
 		if a.oidc != nil {
 			a.oidc.WithPeers(peers)
 		}
+	}
+
+	// An identity event reaches the primary's webhook and is about a person, who
+	// may have an account in any tenant (SPA-18298).
+	if webhook := apps[0].nexusWebhook; webhook != nil {
+		mirrors := make([]nexussyncsvc.TenantMirror, 0, len(apps))
+		for _, a := range apps {
+			mirrors = append(mirrors, nexussyncsvc.TenantMirror{Tenant: a.code, Users: a.users})
+		}
+		webhook.WithApplier(nexussyncsvc.NewEveryTenant(mirrors[0], mirrors[1:], log))
 	}
 
 	resolver := tenantResolver{
@@ -338,8 +354,17 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	}
 
 	// --- Services -----------------------------------------------------------
-	authService := authsvc.New(userRepo, tokenManager, refreshStore, cfg.JWT.RefreshTTL, cfg.JWT.RefreshSessionTTL)
-	userService := usersvc.New(userRepo, permissionStore, globalRoleRepo)
+	authService := authsvc.New(userRepo, tokenManager, refreshStore, cfg.JWT.RefreshTTL, cfg.JWT.RefreshSessionTTL).
+		WithSessionMaxTTL(cfg.JWT.SessionMaxTTL)
+	// SPA-18987: where Vortex owns the identities, every way in asks it whether
+	// the person is a member of this tenant. nil without Vortex.
+	var membershipGate *membershipsvc.Gate
+	if cfg.DirectoryOwnsIdentity() {
+		membershipGate = membershipsvc.NewGate(tc.Code, vortexidentity.FromEnv(), userRepo)
+		authService.WithMembership(membershipGate)
+	}
+	userService := usersvc.New(userRepo, permissionStore, globalRoleRepo,
+		usersvc.DirectoryOwnsIdentity(cfg.DirectoryOwnsIdentity()))
 	globalRoleService := globalrolesvc.NewCachedService(globalrolesvc.New(globalRoleRepo), cacheStore, cfg.Cache.ConfigTTL, log)
 	projectService := projectsvc.NewCachedService(projectsvc.New(projectRepo, taskRepo).WithPluginPermissions(pluginRepo), cacheStore, cfg.Cache.ProjectTTL, cfg.Cache.ConfigTTL, log)
 	taskService := tasksvc.NewCachedService(tasksvc.New(taskRepo).WithWorkflowStatusChecker(rawWorkflowRepo), cacheStore, cfg.Cache.ConfigTTL, log)
@@ -405,7 +430,10 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 
 	// --- API Key management -------------------------------------------------
 	apiKeyRepo := pgRepo.NewAPIKeyRepository(db)
-	apiKeyService := apikeysvc.New(apiKeyRepo).WithTenant(tc.Code)
+	apiKeyService := apikeysvc.New(apiKeyRepo).WithTenant(tc.Code).WithOwners(userRepo, nil)
+	if membershipGate != nil {
+		apiKeyService.WithOwners(userRepo, membershipGate)
+	}
 	// Configure the static agent API key so the AI agent service can
 	// authenticate without a database-stored key entry.
 	if cfg.Security.AgentAPIKey != "" {
@@ -530,7 +558,8 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 		RefreshSessionTTL: cfg.JWT.RefreshSessionTTL,
 	}
 
-	authHandler := handler.NewAuthHandler(authService, cookieCfg)
+	authHandler := handler.NewAuthHandler(authService, cookieCfg).
+		WithIdentityManagedByDirectory(cfg.DirectoryOwnsIdentity())
 	if cfg.LocalLoginEnabled {
 		authHandler = authHandler.WithLocalLogin()
 	}
@@ -555,7 +584,8 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	if cfg.OIDC.Enabled() {
 		authHandler = authHandler.WithOIDC(cfg.OIDC.ButtonLabel)
 		oidcProvider := oidcplatform.NewProvider(cfg.OIDC.Issuer)
-		galaxyAuthService := galaxyauthsvc.New(userRepo, globalRoleRepo, cfg.OIDC.AutoCreateUsers, cfg.OIDC.DefaultRole, log)
+		galaxyAuthService := galaxyauthsvc.New(userRepo, globalRoleRepo, cfg.OIDC.AutoCreateUsers, cfg.OIDC.DefaultRole, log).
+			WithMembership(membershipGate)
 		oidcHandler = handler.NewOIDCHandler(
 			oidcProvider,
 			handler.OIDCOptions{
@@ -588,7 +618,8 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 			WithResourceAudience(cfg.Security.GalaxyBearerAudience).
 			WithResourceScopePrefix(cfg.Security.GalaxyResourceScopePrefix).
 			WithFleetScopePrefix(cfg.Security.GalaxyFleetScopePrefix).
-			WithLegacyScopePrefixes(cfg.Security.GalaxyLegacyScopePrefixes)
+			WithLegacyScopePrefixes(cfg.Security.GalaxyLegacyScopePrefixes).
+			WithMembership(membershipGate)
 		// Delegated JIT (SPA-6550): a person reaching Paca through the MCP
 		// gateway before ever opening the web app gets a USER account, once
 		// identity confirms them active and a member of THIS tenant.
@@ -603,6 +634,7 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 				Directory:   directory,
 				Provisioner: galaxyauthsvc.New(userRepo, globalRoleRepo, false, userdom.RoleUser, log),
 				Deleted:     userRepo,
+				Gate:        membershipGate,
 			})
 		}
 		galaxyBearer = bearer
@@ -668,19 +700,24 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 
 	engine := router.New(deps)
 
-	return &tenantApp{
+	app := &tenantApp{
 		code:                 tc.Code,
 		handler:              engine,
 		users:                userRepo,
 		globalRoles:          globalRoleRepo,
 		userService:          userService,
 		oidc:                 oidcHandler,
+		nexusWebhook:         nexusWebhookHandler,
 		publisher:            publisher,
 		activityConsumer:     activityConsumer,
 		notificationConsumer: notificationConsumer,
 		pluginEventConsumer:  pluginEventConsumer,
 		workflowConsumer:     workflowConsumer,
-	}, nil
+	}
+	if membershipGate != nil {
+		app.membership = membershipGate
+	}
+	return app, nil
 }
 
 // Run starts every tenant's consumers and then the one HTTP server.
