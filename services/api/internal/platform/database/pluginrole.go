@@ -59,9 +59,18 @@ type PluginDatabases struct {
 }
 
 // ErrPluginSchemaTaken means a schema of the plugin's name holds data that is not
-// known to be the plugin's. Whoever runs the deployment decides what becomes of
+// known to be this plugin's. Whoever runs the deployment decides what becomes of
 // it; until then the plugin is not set up.
-var ErrPluginSchemaTaken = errors.New("a database schema of this name already exists and is not this plugin's")
+var ErrPluginSchemaTaken = errors.New("a database schema of this name already exists")
+
+// provisionMode says what may happen to a schema that is already there.
+type provisionMode int
+
+const (
+	openOwn   provisionMode = iota // it must be the plugin's role's
+	createNew                      // there must be none
+	adoptOld                       // the owner's is handed over
+)
 
 // NewPluginDatabases returns the opener for the database owner is connected to.
 // ownerDSN is owner's DSN; tenant is bound to the connections as in Config.
@@ -73,7 +82,7 @@ func NewPluginDatabases(owner *sql.DB, ownerDSN, tenant string, log *slog.Logger
 // logged in as that role. The caller closes it. Safe to repeat. A schema that
 // exists but is not the role's is refused with ErrPluginSchemaTaken.
 func (d *PluginDatabases) Open(ctx context.Context, plugin, schema string) (*sql.DB, error) {
-	role, err := d.provision(ctx, plugin, schema, false)
+	role, err := d.provision(ctx, plugin, schema, openOwn)
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +110,14 @@ func (d *PluginDatabases) Open(ctx context.Context, plugin, schema string) (*sql
 	return pool.DB, nil
 }
 
+// Create sets up the role and schema of a plugin about to be registered. Any
+// schema that is already there is refused with ErrPluginSchemaTaken, even one a
+// plugin of the same name left behind: a new plugin gets no old data.
+func (d *PluginDatabases) Create(ctx context.Context, plugin, schema string) error {
+	_, err := d.provision(ctx, plugin, schema, createNew)
+	return err
+}
+
 // Adopt hands schema to plugin's role if it was made before plugins had roles,
 // or by an older release after a rollback. Call it at start, for plugins that
 // are registered by then: a schema nobody is registered for is left alone.
@@ -113,13 +130,12 @@ func (d *PluginDatabases) Adopt(ctx context.Context, plugin, schema string) erro
 	if !exists {
 		return nil
 	}
-	_, err := d.provision(ctx, plugin, schema, true)
+	_, err := d.provision(ctx, plugin, schema, adoptOld)
 	return err
 }
 
-// provision creates the role and its schema, or with adopt hands it the schema
-// that is there, and returns the role's name.
-func (d *PluginDatabases) provision(ctx context.Context, plugin, schema string, adopt bool) (string, error) {
+// provision sets up the role and its schema and returns the role's name.
+func (d *PluginDatabases) provision(ctx context.Context, plugin, schema string, mode provisionMode) (string, error) {
 	if len(schema) > maxIdentifier {
 		return "", fmt.Errorf("plugin role: schema name %q is longer than %d characters", schema, maxIdentifier)
 	}
@@ -132,11 +148,11 @@ func (d *PluginDatabases) provision(ctx context.Context, plugin, schema string, 
 		return "", fmt.Errorf("plugin role: %w", err)
 	}
 	role := PluginRoleName(dbName, plugin)
-	return role, d.provisionRole(ctx, plugin, schema, dbName, role, DeriveAppPassword(ownerPW, role), adopt)
+	return role, d.provisionRole(ctx, plugin, schema, dbName, role, DeriveAppPassword(ownerPW, role), mode)
 }
 
 // provisionRole does provision's work in one transaction, all or nothing.
-func (d *PluginDatabases) provisionRole(ctx context.Context, plugin, schema, dbName, role, password string, adopt bool) error {
+func (d *PluginDatabases) provisionRole(ctx context.Context, plugin, schema, dbName, role, password string, mode provisionMode) error {
 	tx, err := d.owner.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("plugin role: %w", err)
@@ -194,9 +210,11 @@ func (d *PluginDatabases) provisionRole(ctx context.Context, plugin, schema, dbN
 		err = h.exec(ctx, `CREATE SCHEMA `+quoteIdent(schema)+` AUTHORIZATION `+rid)
 	case err != nil:
 		err = fmt.Errorf("plugin role: look up schema: %w", err)
-	case schemaOwner != role && (!ours || !adopt):
+	case mode == createNew:
+		err = fmt.Errorf("plugin role: schema %s of %s: %w", schema, schemaOwner, ErrPluginSchemaTaken)
+	case schemaOwner != role && (!ours || mode != adoptOld):
 		err = fmt.Errorf("plugin role: schema %s belongs to %s, not to plugin %q: %w", schema, schemaOwner, plugin, ErrPluginSchemaTaken)
-	case adopt:
+	case mode == adoptOld:
 		moved, err = h.run(ctx, schemaOwner != role)
 	}
 	if err != nil {

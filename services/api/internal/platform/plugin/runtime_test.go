@@ -119,6 +119,8 @@ func (lazyPluginDB) Open(context.Context, string, string) (*sql.DB, error) {
 	return sql.Open("pgx", "postgres://nobody@127.0.0.1:1/none")
 }
 
+func (lazyPluginDB) Create(context.Context, string, string) error { return nil }
+
 func (lazyPluginDB) Adopt(context.Context, string, string) error { return nil }
 
 // TestLoad_WithoutPluginDatabase_Refused: a plugin is never loaded without a

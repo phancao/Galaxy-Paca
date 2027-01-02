@@ -91,11 +91,11 @@ SELECT n.nspname, pg_get_userbyid(n.nspowner) AS owner,
 FROM pg_namespace n WHERE n.nspname LIKE 'plugin\_data\_%' ORDER BY 1;
 ```
 
-Lần khởi động đầu chuyển chủ các schema có cột `registered` sang vai của plugin, không đổi dòng dữ liệu nào (log `plugin data handed to the plugin's own role`). Schema không có plugin đăng ký thì giữ nguyên; cài lại plugin trùng tên schema ấy bị từ chối (409) tới khi người vận hành quyết. Schema có ràng buộc với bảng ngoài nó thì plugin không được nạp, log nêu rõ ràng buộc nào.
+Lần khởi động đầu chuyển chủ các schema có cột `registered` sang vai của plugin, không đổi dòng dữ liệu nào (log `plugin data handed to the plugin's own role`). Schema không có plugin đăng ký (gồm cả schema của plugin đã gỡ) thì giữ nguyên, không ai được nhận; cài plugin trùng tên schema ấy bị từ chối (409) tới khi người vận hành quyết giữ, đổi tên hay xoá. Schema có ràng buộc với bảng ngoài nó thì plugin không được nạp, log nêu rõ ràng buộc nào.
 
 Lùi về bản cũ: **tắt mọi plugin trước**, rồi trong từng DB tenant có plugin chạy `REASSIGN OWNED BY <vai plugin> TO <vai chủ>;` (tên vai ở cột `owner` của câu trên) và khởi động api bằng ảnh cũ. Lên lại bản mới thì api tự chuyển chủ lần nữa.
 
-Lần khởi động đầu cũng thu các quyền Postgres cho sẵn mọi vai (`PUBLIC`) trên DB tenant và schema `public`; vai đăng nhập đang có được cấp lại đúng quyền ấy theo tên. Vai đăng nhập tạo **sau** đó phải được cấp `CONNECT` và `USAGE` riêng.
+Lần khởi động đầu cũng thu các quyền Postgres cho sẵn mọi vai (`PUBLIC`) trên DB tenant và schema `public`; vai đăng nhập đang có được cấp lại đúng quyền ấy theo tên. Vai đăng nhập tạo **sau** đó phải được cấp `CONNECT` và `USAGE` riêng. Bản cũ chạy được với các quyền đã thu; muốn trả lại như cũ: `GRANT CONNECT, TEMPORARY ON DATABASE <db> TO PUBLIC; GRANT USAGE ON SCHEMA public TO PUBLIC; GRANT EXECUTE ON FUNCTION public.paca_db_tenant() TO PUBLIC;`.
 
 ## Agent surface = ChatDock (ADR-037/ADR-038 — từ 17/07)
 

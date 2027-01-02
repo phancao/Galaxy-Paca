@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Paca-AI/api/internal/apierr"
 	plugindom "github.com/Paca-AI/api/internal/domain/plugin"
@@ -138,9 +140,12 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, "version is required"))
 		return
 	}
-	if !h.prepareDatabase(w, r, req.Name) {
+	finish, ok := h.createDatabase(w, r, req.Name)
+	if !ok {
 		return
 	}
+	installed := false
+	defer finish(&installed)
 	plugin, err := h.svc.InstallPlugin(r.Context(), plugindom.InstallInput{
 		Name:     req.Name,
 		Version:  req.Version,
@@ -157,27 +162,39 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	installed = true
 	presenter.Created(w, r, dto.PluginResponseFromEntity(plugin))
 }
 
-// prepareDatabase gives a plugin that is about to be registered its database
-// role and schema; if it cannot, it answers the request and returns false.
-func (h *PluginHandler) prepareDatabase(w http.ResponseWriter, r *http.Request, name string) bool {
+// createDatabase gives a plugin that is about to be registered its database role
+// and schema; if it cannot, it answers the request and returns false. Otherwise
+// the caller defers finish and sets its argument once the plugin is installed:
+// without that, the new schema goes again and the installation can be retried.
+func (h *PluginHandler) createDatabase(w http.ResponseWriter, r *http.Request, name string) (finish func(installed *bool), ok bool) {
 	if h.migrationRunner == nil {
-		return true
+		return func(*bool) {}, true
 	}
-	err := h.migrationRunner.Prepare(r.Context(), name)
+	err := h.migrationRunner.Create(r.Context(), name)
 	switch {
 	case err == nil:
-		return true
+		return func(installed *bool) {
+			if *installed {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+			defer cancel()
+			if err := h.migrationRunner.Discard(ctx, name); err != nil {
+				slog.Error("failed to remove the schema of a plugin that was not installed", "name", name, "error", err)
+			}
+		}, true
 	case errors.Is(err, database.ErrPluginSchemaTaken):
 		slog.Warn("plugin install refused", "name", name, "error", err)
 		presenter.Error(w, r, apierr.New(apierr.CodePluginNameTaken,
-			"data of an earlier plugin is stored under this name; whoever runs the deployment has to decide what becomes of it"))
+			"this name is in use, or an earlier plugin left data under it; then whoever runs the deployment has to decide what becomes of that data"))
 	default:
 		presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "failed to set up the plugin's database role: "+err.Error()))
 	}
-	return false
+	return nil, false
 }
 
 // runMigrationsAndLoad runs any pending migrations for plugin and, if it is
@@ -246,9 +263,12 @@ func (h *PluginHandler) InstallMarketplacePlugin(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if !h.prepareDatabase(w, r, entry.Name) {
+	finish, ok := h.createDatabase(w, r, entry.Name)
+	if !ok {
 		return
 	}
+	success := false
+	defer func() { finish(&success) }()
 
 	manifest, err := h.installer.Install(r.Context(), *entry)
 	if err != nil {
@@ -258,7 +278,6 @@ func (h *PluginHandler) InstallMarketplacePlugin(w http.ResponseWriter, r *http.
 
 	// Ensure downloaded artifacts are cleaned up if any subsequent step fails.
 	pluginName := entry.Name
-	success := false
 	defer func() {
 		if !success {
 			if uninstallErr := h.installer.Uninstall(pluginName); uninstallErr != nil {

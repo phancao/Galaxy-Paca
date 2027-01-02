@@ -414,9 +414,6 @@ func TestE2E_PluginReadsAndWritesItsOwnDataOnly(t *testing.T) {
 		if want := "[[false false 0]]"; fmt.Sprint(got.Result.Rows) != want {
 			t.Errorf("got %v, want %s", got.Result.Rows, want)
 		}
-		if got := app.exec(one, `/* */ CREATE EXTENSION dblink`); got.OK {
-			t.Error("it can add an extension")
-		}
 	})
 
 	t.Run("nothing stays for the next call", func(t *testing.T) {
@@ -451,6 +448,7 @@ func TestE2E_PluginReadsAndWritesItsOwnDataOnly(t *testing.T) {
 			`UPDATE public.users SET username = username`,
 			`CREATE TABLE copied AS SELECT * FROM public.users`,
 			`DELETE FROM plugin_data_com_paca_scope_two.notes`,
+			`CREATE EXTENSION dblink`,
 		} {
 			name := fmt.Sprintf("com.paca.scope-migration%d", i)
 			if status, body := app.install(name, map[string]string{"000001.sql": migration}); status == http.StatusCreated {
@@ -461,6 +459,29 @@ func TestE2E_PluginReadsAndWritesItsOwnDataOnly(t *testing.T) {
 			if left := app.strings1(`SELECT name FROM plugins WHERE name = $1`, name); len(left) != 0 {
 				t.Errorf("%s is still registered", name)
 			}
+		}
+		if got := app.strings1(`SELECT nspname FROM pg_namespace WHERE nspname LIKE '%scope\_migration%'`); len(got) != 0 {
+			t.Errorf("a failed installation left %v", got)
+		}
+	})
+
+	t.Run("installed, removed, installed again", func(t *testing.T) {
+		const name = "com.paca.scope-later"
+		if status, body := app.install(name, map[string]string{"000001.sql": notesMigration}); status != http.StatusCreated {
+			t.Fatalf("install: %d %s", status, body)
+		}
+		if got := app.query(name, `SELECT body FROM notes`); fmt.Sprint(got.Result.Rows) != "[[from the migration]]" {
+			t.Errorf("the new plugin answers %+v", got)
+		}
+		id := app.strings1(`SELECT id::text FROM plugins WHERE name = $1`, name)[0]
+		if status, body := app.call(http.MethodDelete, "/admin/plugins/"+id, nil); status != http.StatusNoContent {
+			t.Fatalf("delete: %d %s", status, body)
+		}
+		if status, body := app.install(name, nil); status != http.StatusConflict {
+			t.Errorf("installed over data left behind: %d %s", status, body)
+		}
+		if got := app.strings1(`SELECT body FROM plugin_data_com_paca_scope_later.notes`); fmt.Sprint(got) != "[from the migration]" {
+			t.Errorf("the data left behind is now %v", got)
 		}
 	})
 }

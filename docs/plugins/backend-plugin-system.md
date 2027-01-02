@@ -46,7 +46,7 @@ Each plugin gets a dedicated namespace in the database (`plugin_data_{pluginId}`
 
 A plugin reads and writes data in that namespace only. PostgreSQL enforces it: the host creates one login role per plugin and per tenant database, which owns the plugin's schema and holds no privilege on anything else. `db_query`, `db_exec`, `storage_*` and the plugin's migrations all run on that role, with the plugin's schema as the whole `search_path`. Core data is available through the read functions below, not through SQL.
 
-- The plugin name must be lower-case letters and digits separated by `.`, `-` or `_`, and `plugin_data_{pluginId}` must fit in 63 characters. Two names that give the same schema cannot both be installed.
+- The plugin name must be lower-case letters and digits separated by `.`, `-` or `_`, and `plugin_data_{pluginId}` must fit in 63 characters. Two names that give the same schema cannot both be installed. Uninstalling keeps the schema; a plugin is not installed over a schema that is already there, so an operator has to rename or drop it first.
 - Every connection closes after its statement or transaction. Temporary tables, session settings and advisory locks do not carry over to the next call, and the role cannot create temporary tables.
 - A statement is cancelled by the host after `PLUGINS_MAX_CALL_DURATION`; a plugin's pending migrations together may take 5 minutes.
 - If the role or its schema cannot be set up, or a migration fails, the plugin is not loaded.

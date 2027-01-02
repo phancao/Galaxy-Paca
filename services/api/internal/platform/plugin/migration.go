@@ -39,24 +39,31 @@ func quoteIdentifier(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-// Prepare sets up pluginName's database role and schema, or says why it cannot
-// have them. Call it before a new plugin is registered: a schema that is already
-// there without being the plugin's own must not become its data.
-func (mr *MigrationRunner) Prepare(ctx context.Context, pluginName string) error {
+// Create sets up the database role and schema of a plugin that is about to be
+// registered. A schema that is already there must not become its data.
+func (mr *MigrationRunner) Create(ctx context.Context, pluginName string) error {
+	if err := checkPluginDB(mr.db, pluginName); err != nil {
+		return err
+	}
+	return mr.db.Create(ctx, pluginName, schemaName(pluginName))
+}
+
+// Discard removes the schema Create just made, when the installation it was made
+// for failed. It runs as the plugin's role, which can remove nothing else.
+func (mr *MigrationRunner) Discard(ctx context.Context, pluginName string) error {
 	db, err := openPluginDB(ctx, mr.db, pluginName)
 	if err != nil {
-		return fmt.Errorf("plugin %q: %w", pluginName, err)
+		return err
 	}
-	return db.Close()
+	defer func() { _ = db.Close() }()
+	_, err = db.ExecContext(ctx, "DROP SCHEMA "+quoteIdentifier(schemaName(pluginName))+" CASCADE")
+	return err
 }
 
 // Adopt gives an already registered plugin the schema it has used so far.
 func (mr *MigrationRunner) Adopt(ctx context.Context, pluginName string) error {
-	if err := ValidateName(pluginName); err != nil {
+	if err := checkPluginDB(mr.db, pluginName); err != nil {
 		return err
-	}
-	if mr.db == nil {
-		return ErrNoPluginDatabase
 	}
 	return mr.db.Adopt(ctx, pluginName, schemaName(pluginName))
 }

@@ -1542,6 +1542,9 @@ func writeErrorResult(m api.Module, err error) []uint64 {
 // data. The caller closes it.
 type ScopedDatabase interface {
 	Open(ctx context.Context, pluginName, schema string) (*sql.DB, error)
+	// Create sets up a plugin that is about to be registered. A schema that is
+	// already there is refused with database.ErrPluginSchemaTaken.
+	Create(ctx context.Context, pluginName, schema string) error
 	// Adopt gives a plugin registered before this start the schema it used.
 	Adopt(ctx context.Context, pluginName, schema string) error
 }
@@ -1562,12 +1565,19 @@ func ValidateName(name string) error {
 	return nil
 }
 
-func openPluginDB(ctx context.Context, source ScopedDatabase, pluginName string) (*sql.DB, error) {
+func checkPluginDB(source ScopedDatabase, pluginName string) error {
 	if err := ValidateName(pluginName); err != nil {
-		return nil, err
+		return err
 	}
 	if source == nil {
-		return nil, ErrNoPluginDatabase
+		return ErrNoPluginDatabase
+	}
+	return nil
+}
+
+func openPluginDB(ctx context.Context, source ScopedDatabase, pluginName string) (*sql.DB, error) {
+	if err := checkPluginDB(source, pluginName); err != nil {
+		return nil, err
 	}
 	return source.Open(ctx, pluginName, schemaName(pluginName))
 }
