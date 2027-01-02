@@ -3,6 +3,8 @@
 		"loading": "Chargement de la marketplace...",
 		"searchPlaceholder": "Rechercher des plugins",
 		"empty": "Aucun plugin trouvé dans la marketplace.",
+		"managedByPlatform": "Les plugins sont gérés ici par la plateforme. Demandez à son exploitant de les installer, mettre à jour ou supprimer.",
+		"actionFailed": "L'action n'a pas abouti. Veuillez réessayer.",
 		"card": {
 			"installed": "Installé",
 			"updateAvailable": "Mise à jour disponible",

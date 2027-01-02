@@ -9,6 +9,7 @@
 //	GET  .../whoami  -> 200 {"caller_id":..,"user_id":..,"caller_role":..,"project_id":..}
 //	GET  .../query   -> 200, the request's query params echoed back as a JSON object
 //	POST .../echo    -> 200, body echoed back unchanged
+//	POST .../sql/*, .../kv/* -> the host's data functions, see data.go
 //	anything else    -> 404 {"error":"not found"}
 //
 // Its malloc export reuses the same intentionally unsafe bump-allocator
@@ -116,6 +117,12 @@ func handleRequest(reqPtr uint32, reqLen uint32) uint64 {
 // Trimming defensively handles either convention.
 func route(req hostRequest) hostResponse {
 	path := strings.TrimPrefix(req.Path, "/")
+
+	if req.Method == "POST" {
+		if resp, ok := routeData(path, req.Body); ok {
+			return resp
+		}
+	}
 
 	switch {
 	case path == "hello" && req.Method == "GET":

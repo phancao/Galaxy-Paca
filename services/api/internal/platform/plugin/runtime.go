@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -57,8 +59,12 @@ func DefaultResourceLimits() ResourceLimits {
 // HostServices provides concrete implementations of the host-side services
 // that the WASM host-function bridge delegates to.
 type HostServices struct {
-	// DB is the underlying *sql.DB for plugin-scoped queries.
+	// DB serves the host's own reads of core data (tasks_list, project_get, …).
+	// No SQL written by a plugin ever runs on it.
 	DB *sql.DB
+	// PluginDB opens the connection a plugin's own SQL runs on. Without it no
+	// plugin is loaded: there is no fallback to DB.
+	PluginDB ScopedDatabase
 	// Log is the structured logger for plugin-emitted log messages.
 	Log *slog.Logger
 	// Publisher exposes event emission to plugins.
@@ -89,6 +95,7 @@ type pluginInstance struct {
 	plugin plugindom.Plugin
 	mod    api.Module
 	rt     wazero.Runtime
+	db     *sql.DB    // confined to this plugin's schema; closed on unload
 	mu     sync.Mutex // serialises calls into the WASM module
 }
 
@@ -165,7 +172,24 @@ func (r *Runtime) LoadAll(ctx context.Context, plugins []*plugindom.Plugin) erro
 
 // Load compiles and instantiates a single plugin module.
 // If a module with the same name is already loaded it is unloaded first.
+//
+// The module gets a database connection confined to its own schema; when that
+// cannot be had, the plugin is not loaded.
 func (r *Runtime) Load(ctx context.Context, p plugindom.Plugin) error {
+	db, err := openPluginDB(ctx, r.services.PluginDB, p.Name)
+	if err != nil {
+		return fmt.Errorf("runtime load %q: %w", p.Name, err)
+	}
+	if err := r.loadWith(ctx, p, db); err != nil {
+		_ = db.Close()
+		return err
+	}
+	return nil
+}
+
+// loadWith is Load once the plugin's database connection exists. The loaded
+// instance takes db over; on error it stays with the caller.
+func (r *Runtime) loadWith(ctx context.Context, p plugindom.Plugin, db *sql.DB) error {
 	wasmBytes, err := r.store.LoadWASM(ctx, p.Name)
 	if err != nil {
 		return fmt.Errorf("runtime load %q: %w", p.Name, err)
@@ -185,7 +209,7 @@ func (r *Runtime) Load(ctx context.Context, p plugindom.Plugin) error {
 	}
 
 	// Register the paca host module with all host function bridges.
-	if err := r.registerHostModule(ctx, wasmRT, p); err != nil {
+	if err := r.registerHostModule(ctx, wasmRT, p, db); err != nil {
 		_ = wasmRT.Close(ctx)
 		return fmt.Errorf("runtime load %q: host module: %w", p.Name, err)
 	}
@@ -220,7 +244,7 @@ func (r *Runtime) Load(ctx context.Context, p plugindom.Plugin) error {
 		}
 	}
 
-	inst := &pluginInstance{plugin: p, mod: mod, rt: wasmRT}
+	inst := &pluginInstance{plugin: p, mod: mod, rt: wasmRT, db: db}
 
 	r.mu.Lock()
 	if existing, ok := r.plugins[p.Name]; ok {
@@ -253,6 +277,7 @@ func (r *Runtime) unloadLocked(ctx context.Context, inst *pluginInstance) {
 	}
 	_ = inst.mod.Close(ctx)
 	_ = inst.rt.Close(ctx)
+	_ = inst.db.Close()
 }
 
 // HandleRequest dispatches an HTTP request payload to the named plugin's
@@ -428,11 +453,11 @@ func (r *Runtime) LoadedNames() []string {
 
 // registerHostModule builds the "paca" host module that exports all host
 // functions available to plugin WASM modules.
-func (r *Runtime) registerHostModule(ctx context.Context, rt wazero.Runtime, p plugindom.Plugin) error {
+func (r *Runtime) registerHostModule(ctx context.Context, rt wazero.Runtime, p plugindom.Plugin, db *sql.DB) error {
 	builder := rt.NewHostModuleBuilder("paca")
 
 	// --- DB host functions (PLUG-BE-04) ------------------------------------
-	r.registerDBFunctions(builder, p)
+	r.registerDBFunctions(builder, p, db)
 
 	// --- Core read-only functions (PLUG-BE-05) -----------------------------
 	r.registerCoreFunctions(builder, p)
@@ -464,16 +489,18 @@ type dbQueryResult struct {
 // paca.db_tx_commit, paca.db_tx_rollback, paca.storage_get, paca.storage_set,
 // paca.storage_delete to the host module builder.
 //
-// Project-scope isolation is enforced on all queries by prefixing the table
-// search path with the plugin's schema.  Plugins must declare a `project_id`
-// parameter in their queries; the host validates it matches the authorised
-// project before execution.
-func (r *Runtime) registerDBFunctions(b wazero.HostModuleBuilder, p plugindom.Plugin) {
-	schema := schemaName(p.Name)
+// All of them run on db, the connection of the plugin's own database role. What
+// a plugin can reach is decided by that role's privileges, not by this code. The
+// time limit is the host's: it cancels the statement from outside, whatever the
+// plugin's session says.
+func (r *Runtime) registerDBFunctions(b wazero.HostModuleBuilder, p plugindom.Plugin, db *sql.DB) {
+	schema := quoteIdentifier(schemaName(p.Name))
 
 	// paca.db_query(sqlPtr, sqlLen, paramsPtr, paramsLen, resultPtrPtr, resultLenPtr)
 	b.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, m api.Module, stack []uint64) {
+			ctx, cancel := context.WithTimeout(ctx, r.limits.MaxCallDuration)
+			defer cancel()
 			sqlStr, err := readString(m, stack[0], stack[1])
 			if err != nil {
 				r.log.Error("paca.db_query: read sql", "plugin", p.Name, "error", err)
@@ -485,7 +512,7 @@ func (r *Runtime) registerDBFunctions(b wazero.HostModuleBuilder, p plugindom.Pl
 				return
 			}
 
-			result, err := r.execQuery(ctx, schema, sqlStr, paramsJSON)
+			result, err := execQuery(ctx, db, schema, sqlStr, paramsJSON)
 			if err != nil {
 				r.log.Error("paca.db_query: exec", "plugin", p.Name, "error", err)
 				return
@@ -500,6 +527,8 @@ func (r *Runtime) registerDBFunctions(b wazero.HostModuleBuilder, p plugindom.Pl
 	// paca.db_exec(sqlPtr, sqlLen, paramsPtr, paramsLen, rowsAffectedPtr, errPtrPtr, errLenPtr)
 	b.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, m api.Module, stack []uint64) {
+			ctx, cancel := context.WithTimeout(ctx, r.limits.MaxCallDuration)
+			defer cancel()
 			sqlStr, err := readString(m, stack[0], stack[1])
 			if err != nil {
 				return
@@ -509,7 +538,7 @@ func (r *Runtime) registerDBFunctions(b wazero.HostModuleBuilder, p plugindom.Pl
 				return
 			}
 
-			rows, err := r.execStatement(ctx, schema, sqlStr, paramsJSON)
+			rows, err := execStatement(ctx, db, schema, sqlStr, paramsJSON)
 			if err != nil {
 				errBytes := []byte(err.Error())
 				ptrLen, _ := writeToMemory(m, errBytes)
@@ -528,13 +557,15 @@ func (r *Runtime) registerDBFunctions(b wazero.HostModuleBuilder, p plugindom.Pl
 	// paca.storage_get(keyPtr, keyLen, valuePtrPtr, valueLenPtr)
 	b.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, m api.Module, stack []uint64) {
+			ctx, cancel := context.WithTimeout(ctx, r.limits.MaxCallDuration)
+			defer cancel()
 			key, err := readString(m, stack[0], stack[1])
 			if err != nil {
 				return
 			}
 
 			var value string
-			row := r.services.DB.QueryRowContext(ctx,
+			row := db.QueryRowContext(ctx,
 				`SELECT value FROM `+schema+`.plugin_kv WHERE key = $1`, key)
 			if err := row.Scan(&value); err != nil {
 				if err == sql.ErrNoRows {
@@ -554,9 +585,11 @@ func (r *Runtime) registerDBFunctions(b wazero.HostModuleBuilder, p plugindom.Pl
 	// paca.storage_set(keyPtr, keyLen, valuePtr, valueLen) -> (ok i32)
 	b.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, m api.Module, stack []uint64) {
+			ctx, cancel := context.WithTimeout(ctx, r.limits.MaxCallDuration)
+			defer cancel()
 			key, _ := readString(m, stack[0], stack[1])
 			value, _ := readString(m, stack[2], stack[3])
-			_, err := r.services.DB.ExecContext(ctx,
+			_, err := db.ExecContext(ctx,
 				`INSERT INTO `+schema+`.plugin_kv (key, value) VALUES ($1, $2)
 				 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, key, value)
 			if err != nil {
@@ -572,8 +605,10 @@ func (r *Runtime) registerDBFunctions(b wazero.HostModuleBuilder, p plugindom.Pl
 	// paca.storage_delete(keyPtr, keyLen) -> (ok i32)
 	b.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, m api.Module, stack []uint64) {
+			ctx, cancel := context.WithTimeout(ctx, r.limits.MaxCallDuration)
+			defer cancel()
 			key, _ := readString(m, stack[0], stack[1])
-			_, err := r.services.DB.ExecContext(ctx,
+			_, err := db.ExecContext(ctx,
 				`DELETE FROM `+schema+`.plugin_kv WHERE key = $1`, key)
 			if err != nil {
 				r.log.Error("paca.storage_delete", "plugin", p.Name, "error", err)
@@ -588,7 +623,7 @@ func (r *Runtime) registerDBFunctions(b wazero.HostModuleBuilder, p plugindom.Pl
 
 // execQuery runs a SELECT statement scoped to the plugin schema and returns a
 // dbQueryResult JSON-encoded result.
-func (r *Runtime) execQuery(ctx context.Context, schema, sqlStr, paramsJSON string) (*dbQueryResult, error) {
+func execQuery(ctx context.Context, db *sql.DB, schema, sqlStr, paramsJSON string) (*dbQueryResult, error) {
 	// Allow SELECT and DML statements that use RETURNING.
 	trimmed := strings.TrimSpace(strings.ToUpper(sqlStr))
 	isDML := strings.HasPrefix(trimmed, "INSERT") || strings.HasPrefix(trimmed, "UPDATE") || strings.HasPrefix(trimmed, "DELETE")
@@ -603,13 +638,13 @@ func (r *Runtime) execQuery(ctx context.Context, schema, sqlStr, paramsJSON stri
 		}
 	}
 
-	tx, err := r.services.DB.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("paca.db_query: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, "SET LOCAL search_path TO "+schema+",public"); err != nil {
+	if _, err := tx.ExecContext(ctx, "SET LOCAL search_path TO "+schema); err != nil {
 		return nil, fmt.Errorf("paca.db_query: set search_path: %w", err)
 	}
 
@@ -663,7 +698,7 @@ func (r *Runtime) execQuery(ctx context.Context, schema, sqlStr, paramsJSON stri
 }
 
 // execStatement runs a non-SELECT DML statement scoped to the plugin schema.
-func (r *Runtime) execStatement(ctx context.Context, schema, sqlStr, paramsJSON string) (int64, error) {
+func execStatement(ctx context.Context, db *sql.DB, schema, sqlStr, paramsJSON string) (int64, error) {
 	trimmed := strings.TrimSpace(strings.ToUpper(sqlStr))
 	for _, banned := range []string{"DROP", "TRUNCATE", "ALTER", "CREATE", "GRANT", "REVOKE"} {
 		if strings.HasPrefix(trimmed, banned) {
@@ -678,13 +713,13 @@ func (r *Runtime) execStatement(ctx context.Context, schema, sqlStr, paramsJSON 
 		}
 	}
 
-	tx, err := r.services.DB.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("paca.db_exec: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, "SET LOCAL search_path TO "+schema+",public"); err != nil {
+	if _, err := tx.ExecContext(ctx, "SET LOCAL search_path TO "+schema); err != nil {
 		return 0, fmt.Errorf("paca.db_exec: set search_path: %w", err)
 	}
 
@@ -1502,6 +1537,50 @@ func writeErrorResult(m api.Module, err error) []uint64 {
 // -------------------------------------------------------------------------
 // Helpers
 // -------------------------------------------------------------------------
+
+// ScopedDatabase opens a connection pool that can reach schema and no other
+// data. The caller closes it.
+type ScopedDatabase interface {
+	Open(ctx context.Context, pluginName, schema string) (*sql.DB, error)
+	// Create sets up a plugin that is about to be registered. A schema that is
+	// already there is refused with database.ErrPluginSchemaTaken.
+	Create(ctx context.Context, pluginName, schema string) error
+	// Adopt gives a plugin registered before this start the schema it used.
+	Adopt(ctx context.Context, pluginName, schema string) error
+}
+
+// ErrNoPluginDatabase means this deployment has no database connection that is
+// confined to a plugin's own data, so no plugin may run.
+var ErrNoPluginDatabase = errors.New("plugins are off: no database role confined to the plugin's own data is available (DB_APP_ROLE)")
+
+// pluginNameRE is the reverse-DNS form of a plugin name. The name becomes a
+// directory, a schema and a URL segment.
+var pluginNameRE = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*$`)
+
+// ValidateName reports whether name can be used as a plugin name.
+func ValidateName(name string) error {
+	if !pluginNameRE.MatchString(name) {
+		return fmt.Errorf("plugin name %q must be lower-case letters and digits separated by '.', '-' or '_'", name)
+	}
+	return nil
+}
+
+func checkPluginDB(source ScopedDatabase, pluginName string) error {
+	if err := ValidateName(pluginName); err != nil {
+		return err
+	}
+	if source == nil {
+		return ErrNoPluginDatabase
+	}
+	return nil
+}
+
+func openPluginDB(ctx context.Context, source ScopedDatabase, pluginName string) (*sql.DB, error) {
+	if err := checkPluginDB(source, pluginName); err != nil {
+		return nil, err
+	}
+	return source.Open(ctx, pluginName, schemaName(pluginName))
+}
 
 // schemaName converts a reverse-DNS plugin name to a valid PostgreSQL schema
 // name by replacing dots with underscores and prepending "plugin_data_".

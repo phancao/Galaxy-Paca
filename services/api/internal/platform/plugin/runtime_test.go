@@ -3,6 +3,8 @@ package plugin
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -93,7 +95,7 @@ func loadPoisonPluginWithLogger(t *testing.T, limits ResourceLimits, log *slog.L
 	}
 
 	store := &Store{cfg: StoreConfig{Store: "local", WASMDir: dir}}
-	rt := NewRuntime(store, HostServices{}, limits, log)
+	rt := NewRuntime(store, HostServices{PluginDB: lazyPluginDB{}}, limits, log)
 
 	p := plugindom.Plugin{
 		Name:    testPluginName,
@@ -108,6 +110,42 @@ func loadPoisonPluginWithLogger(t *testing.T, limits ResourceLimits, log *slog.L
 	}
 	t.Cleanup(func() { rt.Unload(ctx, testPluginName) })
 	return rt
+}
+
+// lazyPluginDB hands out a pool that never connects: the poison plugin runs no SQL.
+type lazyPluginDB struct{}
+
+func (lazyPluginDB) Open(context.Context, string, string) (*sql.DB, error) {
+	return sql.Open("pgx", "postgres://nobody@127.0.0.1:1/none")
+}
+
+func (lazyPluginDB) Create(context.Context, string, string) error { return nil }
+
+func (lazyPluginDB) Adopt(context.Context, string, string) error { return nil }
+
+// TestLoad_WithoutPluginDatabase_Refused: a plugin is never loaded without a
+// connection of its own, and never under a name that is not a plugin name.
+func TestLoad_WithoutPluginDatabase_Refused(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx := context.Background()
+
+	rt := NewRuntime(nil, HostServices{DB: new(sql.DB)}, DefaultResourceLimits(), log)
+	if err := rt.Load(ctx, plugindom.Plugin{Name: testPluginName, Enabled: true}); !errors.Is(err, ErrNoPluginDatabase) {
+		t.Errorf("load without a plugin database: %v, want ErrNoPluginDatabase", err)
+	}
+	if err := NewMigrationRunner(nil, nil, log).Run(ctx, testPluginName); !errors.Is(err, ErrNoPluginDatabase) {
+		t.Errorf("migrate without a plugin database: %v, want ErrNoPluginDatabase", err)
+	}
+
+	rt = NewRuntime(nil, HostServices{PluginDB: lazyPluginDB{}}, DefaultResourceLimits(), log)
+	for _, name := range []string{"", "..", "a/b", "../a", "Com.Paca.X", "a b", `a"b`, ".a", "a.", "a..b"} {
+		if err := rt.Load(ctx, plugindom.Plugin{Name: name, Enabled: true}); err == nil {
+			t.Errorf("name %q was accepted", name)
+		}
+	}
+	if n := len(rt.LoadedNames()); n != 0 {
+		t.Errorf("%d plugins loaded, want none", n)
+	}
 }
 
 // instanceFor looks up the loaded poison-plugin instance directly, for tests

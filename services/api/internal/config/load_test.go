@@ -401,3 +401,58 @@ func TestLoad_BearerJITDefaultsAndPolicyCoupling(t *testing.T) {
 		t.Fatal("an unparsable GALAXY_BEARER_AUTO_CREATE_USERS must fail startup")
 	}
 }
+
+// SPA-18972: who may install plugins follows where identity comes from, and the
+// platform can set it either way.
+func TestLoad_PluginManagement(t *testing.T) {
+	oidc := map[string]string{
+		"OIDC_ISSUER": "https://portal.example.test", "OIDC_CLIENT_ID": "paca", "OIDC_CLIENT_SECRET": "s",
+		"OIDC_REDIRECT_URL": "https://paca.example.test/callback", "OIDC_TENANT": "galaxy",
+	}
+	bearer := map[string]string{
+		"GALAXY_TRUSTED_ISSUER": "https://portal.example.test", "GALAXY_BEARER_AUDIENCE": "aud", "OIDC_TENANT": "galaxy",
+	}
+	for _, c := range []struct {
+		name                  string
+		env                   map[string]string
+		set                   string
+		managed, adminInstall bool
+	}{
+		{"standalone", nil, "", false, true},
+		{"standalone, turned off", nil, "false", false, false},
+		{"Vortex login", oidc, "", true, false},
+		{"Vortex bearer", bearer, "", true, false},
+		{"Vortex login, turned on", oidc, "true", true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setMinimalEnv(t)
+			for k, v := range c.env {
+				t.Setenv(k, v)
+			}
+			t.Setenv("PLUGINS_ADMIN_INSTALL", c.set)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Plugins.Managed != c.managed || cfg.Plugins.AdminInstall != c.adminInstall {
+				t.Errorf("managed=%v adminInstall=%v, want %v %v",
+					cfg.Plugins.Managed, cfg.Plugins.AdminInstall, c.managed, c.adminInstall)
+			}
+		})
+	}
+}
+
+func TestLoad_PluginCatalogPin(t *testing.T) {
+	sum := strings.Repeat("ab", 32)
+	for value, ok := range map[string]bool{"": true, sum: true, strings.ToUpper(sum): true, "abcd": false, "not-hex": false} {
+		setMinimalEnv(t)
+		t.Setenv("PLUGINS_MARKETPLACE_CATALOG_SHA256", value)
+		cfg, err := Load()
+		if (err == nil) != ok {
+			t.Errorf("%q: err = %v, want ok = %v", value, err, ok)
+		}
+		if err == nil && cfg.Plugins.MarketplaceCatalogSHA256 != strings.ToLower(value) {
+			t.Errorf("%q: pin = %q", value, cfg.Plugins.MarketplaceCatalogSHA256)
+		}
+	}
+}

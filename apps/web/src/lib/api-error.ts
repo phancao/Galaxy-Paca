@@ -63,6 +63,10 @@ export const ApiErrorCode = {
 	// applies to its task type.
 	CustomFieldRequired: "CUSTOM_FIELD_REQUIRED",
 
+	// Plugin errors.
+	// Only the platform installs or changes plugins on this deployment.
+	PluginManagedByPlatform: "PLUGIN_MANAGED_BY_PLATFORM",
+
 	// GitHub integration errors.
 	GitHubIntegrationNotFound: "GITHUB_INTEGRATION_NOT_FOUND",
 	GitHubRepositoryNotFound: "GITHUB_REPOSITORY_NOT_FOUND",

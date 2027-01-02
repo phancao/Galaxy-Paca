@@ -518,6 +518,8 @@ func httpStatusForCode(code apierr.Code) int {
 		return http.StatusBadRequest
 	case apierr.CodePluginNotFound:
 		return http.StatusNotFound
+	case apierr.CodePluginManagedByPlatform:
+		return http.StatusForbidden
 	case apierr.CodePluginNameTaken,
 		apierr.CodePluginAlreadyUpToDate,
 		apierr.CodePluginDowngradeNotAllowed:

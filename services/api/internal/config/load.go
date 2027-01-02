@@ -3,6 +3,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -207,6 +209,18 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("config: AUTH_LOCAL_LOGIN_ENABLED: %w", err)
 	}
 
+	// Plugins run code inside this process, so where Vortex is the source of
+	// identity the platform decides what is installed, not a workspace admin.
+	pluginsManaged := oidcIssuer != "" || trustedIssuer != ""
+	pluginsAdminInstall, err := strconv.ParseBool(env("PLUGINS_ADMIN_INSTALL", strconv.FormatBool(!pluginsManaged)))
+	if err != nil {
+		return nil, fmt.Errorf("config: PLUGINS_ADMIN_INSTALL: %w", err)
+	}
+	catalogSHA256 := strings.ToLower(strings.TrimSpace(env("PLUGINS_MARKETPLACE_CATALOG_SHA256", "")))
+	if sum, err := hex.DecodeString(catalogSHA256); err != nil || (len(sum) != 0 && len(sum) != sha256.Size) {
+		errs = append(errs, fmt.Errorf("config: PLUGINS_MARKETPLACE_CATALOG_SHA256 is not a SHA-256 in hex"))
+	}
+
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
@@ -296,6 +310,10 @@ func Load() (*Config, error) {
 			S3Prefix:              env("PLUGINS_S3_PREFIX", "plugins"),
 			MarketplaceCatalogURL: env("PLUGINS_MARKETPLACE_CATALOG_URL", "https://raw.githubusercontent.com/Paca-AI/paca-plugins/master/catalog/plugins.json"),
 			MarketplaceTimeout:    marketplaceTimeout,
+
+			MarketplaceCatalogSHA256: catalogSHA256,
+			AdminInstall:             pluginsAdminInstall,
+			Managed:                  pluginsManaged,
 			Limits: PluginLimitsConfig{
 				MaxCallDuration:     pluginMaxCallDuration,
 				MaxMemoryPages:      pluginMaxMemoryPages,

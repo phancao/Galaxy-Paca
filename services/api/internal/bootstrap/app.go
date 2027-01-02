@@ -249,9 +249,9 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 
 	// --- Request-path connection (ADR-036 T2, SPA-9343) ---------------------
 	// With DB_APP_ROLE set, everything below — repositories, workers, the
-	// plugin runtime's paca.db_query/db_exec — uses a pool on that
-	// non-superuser, DML-only role. The owner pool shrinks to what plugin
-	// migrations need (CREATE SCHEMA/TABLE when a plugin is installed).
+	// host's own reads for plugins — uses a pool on that non-superuser,
+	// DML-only role. The owner pool shrinks to what setting up a plugin's own
+	// role and schema needs.
 	db := ownerDB
 	if role := cfg.Database.AppRole; role != "" {
 		if err := database.ProvisionAppRole(context.Background(), ownerDB.DB, tc.DSN, role); err != nil {
@@ -433,12 +433,26 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 		return nil, fmt.Errorf("bootstrap: plugin store: %w", err)
 	}
 
-	// Plugin migrations create schemas and tables: the owner's job. The owner's
-	// default privileges hand the app role DML on whatever they create.
-	pluginMigrationRunner := pluginrt.NewMigrationRunner(ownerDB.DB, pluginStore, log)
+	// SQL that comes with a plugin, migrations included, runs on a database role
+	// that owns that plugin's schema and nothing else (SPA-18972). Where Vortex
+	// is the source of identity and the request path still runs as the owner,
+	// there is no such connection and no plugin is loaded.
+	var pluginDB pluginrt.ScopedDatabase
+	if cfg.Plugins.Managed && cfg.Database.AppRole == "" {
+		log.Error("plugins are off: DB_APP_ROLE must be set where people sign in with Vortex", "tenant", tc.Code)
+	} else {
+		databases := database.NewPluginDatabases(ownerDB.DB, tc.DSN, tenantKey, log)
+		if err := databases.ClosePublic(context.Background()); err != nil {
+			log.Error("plugins are off: the database could not be closed to them", "tenant", tc.Code, "error", err)
+		} else {
+			pluginDB = databases
+		}
+	}
+	pluginMigrationRunner := pluginrt.NewMigrationRunner(pluginDB, pluginStore, log)
 
 	pluginRuntime := pluginrt.NewRuntime(pluginStore, pluginrt.HostServices{
 		DB:         sqlDB,
+		PluginDB:   pluginDB,
 		Log:        log,
 		Publisher:  publisher,
 		HTTPClient: &http.Client{Timeout: 30 * time.Second},
@@ -452,7 +466,8 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 		MaxMemoryPages:      cfg.Plugins.Limits.MaxMemoryPages,
 		MaxRequestBodyBytes: cfg.Plugins.Limits.MaxRequestBodyBytes,
 	}, log)
-	marketplaceClient := pluginrt.NewMarketplaceClient(cfg.Plugins.MarketplaceCatalogURL, cfg.Plugins.MarketplaceTimeout)
+	marketplaceClient := pluginrt.NewMarketplaceClient(cfg.Plugins.MarketplaceCatalogURL, cfg.Plugins.MarketplaceTimeout).
+		WithPin(cfg.Plugins.MarketplaceCatalogSHA256, cfg.Plugins.Managed)
 	installerHTTPClient := &http.Client{Timeout: cfg.Plugins.MarketplaceTimeout}
 	pluginInstaller := pluginrt.NewInstaller(cfg.Plugins.WASMDir, cfg.Plugins.FrontendDir, cfg.Plugins.MCPDir, installerHTTPClient, log)
 
@@ -463,16 +478,26 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: plugin: list: %w", err)
 	}
-	// Run per-plugin DB migrations before loading WASM modules.
+	// Run per-plugin DB migrations before loading WASM modules. A plugin whose
+	// migrations failed is not loaded: its code would meet a half-made schema.
+	ready := installedPlugins[:0:0]
 	for _, p := range installedPlugins {
+		// Also for a plugin that is off, which may be turned on later: a schema
+		// met at any other time than here is nobody's (ErrPluginSchemaTaken).
+		if err := pluginMigrationRunner.Adopt(context.Background(), p.Name); err != nil {
+			log.Error("plugin: could not take over its schema, not loading it", "name", p.Name, "error", err)
+			continue
+		}
 		if !p.Enabled {
 			continue
 		}
 		if err := pluginMigrationRunner.Run(context.Background(), p.Name); err != nil {
-			log.Error("plugin: migration failed", "name", p.Name, "error", err)
+			log.Error("plugin: migration failed, not loading it", "name", p.Name, "error", err)
+			continue
 		}
+		ready = append(ready, p)
 	}
-	if err := pluginRuntime.LoadAll(context.Background(), installedPlugins); err != nil {
+	if err := pluginRuntime.LoadAll(context.Background(), ready); err != nil {
 		log.Error("plugin: some plugins failed to load", "error", err)
 	}
 
@@ -485,7 +510,8 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 
 	pluginHandler := handler.NewPluginHandler(pluginService, pluginRuntime, projectRepo).
 		WithRouteAuth(tokenManager, apiKeyService, authorizer).
-		WithMarketplace(marketplaceClient, pluginInstaller, pluginMigrationRunner)
+		WithMarketplace(marketplaceClient, pluginInstaller, pluginMigrationRunner).
+		WithAdminInstall(cfg.Plugins.AdminInstall)
 
 	agentHandler := handler.NewAgentHandler(agentService, cfg.AIAgentURL).
 		WithActivityRecorder(activityService).

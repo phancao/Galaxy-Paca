@@ -136,6 +136,9 @@ when Go is absent — both load under wazero the same way `Runtime.Load` does).
 
 ## Install — prod (galaxy-paca stack)
 
+Installing needs `PLUGINS_ADMIN_INSTALL=true` on the api while it lasts (see
+"Plugins" in `deploy/galaxy/README.md`); deleting needs it too.
+
 Prod stores plugins in **named volumes**, so on the prod host:
 
 ```sh

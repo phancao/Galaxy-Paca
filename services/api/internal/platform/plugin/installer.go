@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,22 +65,28 @@ func (i *Installer) Install(ctx context.Context, item MarketplacePlugin) (plugin
 	manifestExtract := filepath.Join(tmpRoot, "manifest")
 	mcpExtract := filepath.Join(tmpRoot, "mcp")
 
-	if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.ManifestTarGzURL, manifestExtract); err != nil {
+	if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.ManifestTarGzURL, item.Artifacts.ManifestTarGzSHA256, manifestExtract); err != nil {
 		return plugindom.PluginManifest{}, fmt.Errorf("download manifest: %w", err)
 	}
 	if strings.TrimSpace(item.Artifacts.BackendTarGzURL) != "" {
-		if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.BackendTarGzURL, backendExtract); err != nil {
+		if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.BackendTarGzURL, item.Artifacts.BackendTarGzSHA256, backendExtract); err != nil {
 			return plugindom.PluginManifest{}, fmt.Errorf("download backend: %w", err)
 		}
 	}
 	if strings.TrimSpace(item.Artifacts.FrontendTarGzURL) != "" {
-		if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.FrontendTarGzURL, frontendExtract); err != nil {
+		if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.FrontendTarGzURL, item.Artifacts.FrontendTarGzSHA256, frontendExtract); err != nil {
 			return plugindom.PluginManifest{}, fmt.Errorf("download frontend: %w", err)
 		}
 	}
 	if strings.TrimSpace(item.Artifacts.MigrationsTarGzURL) != "" {
-		if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.MigrationsTarGzURL, migrationsExtract); err != nil {
+		if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.MigrationsTarGzURL, item.Artifacts.MigrationsTarGzSHA256, migrationsExtract); err != nil {
 			return plugindom.PluginManifest{}, fmt.Errorf("download migrations: %w", err)
+		}
+	}
+	// Every download is checked before the first file is put in place.
+	if strings.TrimSpace(item.Artifacts.MCPTarGzURL) != "" {
+		if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.MCPTarGzURL, item.Artifacts.MCPTarGzSHA256, mcpExtract); err != nil {
+			return plugindom.PluginManifest{}, fmt.Errorf("download mcp: %w", err)
 		}
 	}
 
@@ -170,9 +178,6 @@ func (i *Installer) Install(ctx context.Context, item MarketplacePlugin) (plugin
 		if strings.TrimSpace(i.mcpDir) == "" {
 			return plugindom.PluginManifest{}, fmt.Errorf("plugin MCP directory is not configured (PLUGINS_MCP_DIR)")
 		}
-		if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.MCPTarGzURL, mcpExtract); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("download mcp: %w", err)
-		}
 		mcpContentRoot, err := resolveSingleRootDir(mcpExtract)
 		if err != nil {
 			return plugindom.PluginManifest{}, fmt.Errorf("resolve mcp content root: %w", err)
@@ -226,7 +231,9 @@ func (i *Installer) Uninstall(name string) error {
 	return nil
 }
 
-func (i *Installer) downloadAndExtractTarGz(ctx context.Context, url, dest string) error {
+// downloadAndExtractTarGz fetches url and unpacks it into dest. When wantSHA256
+// is given the whole file must match it before anything is unpacked.
+func (i *Installer) downloadAndExtractTarGz(ctx context.Context, url, wantSHA256, dest string) error {
 	if strings.TrimSpace(url) == "" {
 		return fmt.Errorf("artifact URL is empty")
 	}
@@ -251,9 +258,26 @@ func (i *Installer) downloadAndExtractTarGz(ctx context.Context, url, dest strin
 
 	// Limit download size to 100MB
 	const maxDownloadSize = 100 * 1024 * 1024
-	downloadLimitReader := io.LimitReader(resp.Body, maxDownloadSize)
+	archive, err := os.CreateTemp(filepath.Dir(dest), "artifact-*.tar.gz")
+	if err != nil {
+		return fmt.Errorf("create artifact file: %w", err)
+	}
+	defer func() {
+		_ = archive.Close()
+		_ = os.Remove(archive.Name())
+	}()
+	sum := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(archive, sum), io.LimitReader(resp.Body, maxDownloadSize)); err != nil {
+		return fmt.Errorf("download artifact: %w", err)
+	}
+	if got := hex.EncodeToString(sum.Sum(nil)); wantSHA256 != "" && !strings.EqualFold(got, strings.TrimSpace(wantSHA256)) {
+		return fmt.Errorf("artifact SHA-256 is %s, the catalog says %s", got, wantSHA256)
+	}
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("read artifact: %w", err)
+	}
 
-	if err := untarGz(downloadLimitReader, dest, maxDownloadSize); err != nil {
+	if err := untarGz(archive, dest, maxDownloadSize); err != nil {
 		return fmt.Errorf("extract artifact: %w", err)
 	}
 	return nil

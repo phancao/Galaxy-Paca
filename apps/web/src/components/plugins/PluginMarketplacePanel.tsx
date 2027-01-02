@@ -17,6 +17,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ApiErrorCode, getApiErrorCode } from "@/lib/api-error";
 import {
 	installMarketplacePlugin,
 	type MarketplacePlugin,
@@ -316,6 +317,14 @@ export function PluginMarketplacePanel() {
 		},
 	});
 
+	const actionError = [
+		installMutation,
+		uninstallMutation,
+		upgradeMutation,
+	].reduce((latest, m) =>
+		m.submittedAt > latest.submittedAt ? m : latest,
+	).error;
+
 	if (isLoading) {
 		return (
 			<div className="text-sm text-muted-foreground py-6">
@@ -335,6 +344,14 @@ export function PluginMarketplacePanel() {
 					className="pl-9"
 				/>
 			</div>
+
+			{actionError && (
+				<p role="alert" className="text-sm text-destructive">
+					{getApiErrorCode(actionError) === ApiErrorCode.PluginManagedByPlatform
+						? t("marketplace.managedByPlatform")
+						: t("marketplace.actionFailed")}
+				</p>
+			)}
 
 			{filtered.length === 0 ? (
 				<div className="text-sm text-muted-foreground py-6">

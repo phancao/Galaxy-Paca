@@ -77,6 +77,26 @@ API_KEY=<paca-api-key> ./install-prod.sh
 
 Prod dùng named volume (`backend_plugins`/`frontend_plugins`) nên KHÔNG dùng bước copy của `scripts/install-local-plugin.sh` (script đó cho dev bind-mount); `install-prod.sh` tự `docker cp` vào container api rồi đăng ký qua admin API. Gateway hiện **không set CSP** nên không phải allowlist `frame-src`; nếu iframe SDD trắng thì chỉnh phía SENSOR (bỏ `X-Frame-Options` / set `frame-ancestors` cho phép `https://tasks.skyplatform.net`) — chi tiết trong `plugins/com.galaxy.sdd/README.md`.
 
+**Ai được cài (SPA-18972).** Nền tảng quyết plugin nào chạy; quản trị workspace chỉ tắt được. Khi cần cài hay đổi: đặt `PLUGINS_ADMIN_INSTALL=true`, khởi động lại api, chạy `install-prod.sh`, xoá biến ấy rồi khởi động lại. Cài từ danh mục thì còn phải ghim `PLUGINS_MARKETPLACE_CATALOG_SHA256`. Plugin đang bật từ trước vẫn chạy sau khi nâng cấp.
+
+**Dữ liệu của plugin.** Mỗi plugin có một vai CSDL riêng trong từng DB tenant, chỉ thấy schema của chính nó. Vai do kết nối chủ của api tạo lúc khởi động; vai thường ngày (`DB_APP_ROLE`) không được thêm quyền. Thiếu `DB_APP_ROLE` thì không plugin nào được nạp.
+
+Xem trước khi nâng cấp, chạy trong từng DB tenant (chỉ đọc):
+
+```sql
+SELECT n.nspname, pg_get_userbyid(n.nspowner) AS owner,
+       (SELECT count(*) FROM pg_class c WHERE c.relnamespace = n.oid AND c.relkind IN ('r', 'p')) AS tables,
+       (SELECT string_agg(name, ', ') FROM public.plugins
+         WHERE 'plugin_data_' || translate(name, '.-', '__') = n.nspname) AS registered
+FROM pg_namespace n WHERE n.nspname LIKE 'plugin\_data\_%' ORDER BY 1;
+```
+
+Lần khởi động đầu chuyển chủ các schema có cột `registered` sang vai của plugin, không đổi dòng dữ liệu nào (log `plugin data handed to the plugin's own role`). Schema không có plugin đăng ký (gồm cả schema của plugin đã gỡ) thì giữ nguyên, không ai được nhận; cài plugin trùng tên schema ấy bị từ chối (409) tới khi người vận hành quyết giữ, đổi tên hay xoá. Schema có ràng buộc với bảng ngoài nó thì plugin không được nạp, log nêu rõ ràng buộc nào.
+
+Lùi về bản cũ: **tắt mọi plugin trước**, rồi trong từng DB tenant có plugin chạy `REASSIGN OWNED BY <vai plugin> TO <vai chủ>;` (tên vai ở cột `owner` của câu trên) và khởi động api bằng ảnh cũ. Lên lại bản mới thì api tự chuyển chủ lần nữa.
+
+Lần khởi động đầu cũng thu các quyền Postgres cho sẵn mọi vai (`PUBLIC`) trên DB tenant và schema `public`; vai đăng nhập đang có được cấp lại đúng quyền ấy theo tên. Vai đăng nhập tạo **sau** đó phải được cấp `CONNECT` và `USAGE` riêng. Bản cũ chạy được với các quyền đã thu; muốn trả lại như cũ: `GRANT CONNECT, TEMPORARY ON DATABASE <db> TO PUBLIC; GRANT USAGE ON SCHEMA public TO PUBLIC; GRANT EXECUTE ON FUNCTION public.paca_db_tenant() TO PUBLIC;`.
+
 ## Agent surface = ChatDock (ADR-037/ADR-038 — từ 17/07)
 
 Bề mặt agent chính thức của Galaxy Tasks là **ChatDock của platform**

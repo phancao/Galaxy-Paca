@@ -3,6 +3,8 @@
 		"loading": "正在加载插件市场...",
 		"searchPlaceholder": "搜索插件",
 		"empty": "未找到任何插件市场插件。",
+		"managedByPlatform": "此处的插件由平台管理。如需安装、升级或移除，请联系平台运维人员。",
+		"actionFailed": "操作未完成，请重试。",
 		"card": {
 			"installed": "已安装",
 			"updateAvailable": "有可用更新",

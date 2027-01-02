@@ -12,15 +12,15 @@ package database
 // With DB_APP_ROLE set (e.g. `paca_app`) each tenant gets two pools:
 //
 //   - the OWNER pool (the configured DSN, as before) creates the database when
-//     it is missing, runs the schema migrations and the plugin migrations
-//     (CREATE SCHEMA / CREATE TABLE when a plugin is installed), and nothing
-//     else. It is kept small;
+//     it is missing, runs the schema migrations and sets up the role and schema
+//     of each plugin (pluginrole.go), and nothing else. It is kept small;
 //   - the APP pool connects as DB_APP_ROLE: NOSUPERUSER, NOBYPASSRLS, no
 //     CREATEDB / CREATEROLE, a member of no other role, with SELECT, INSERT,
 //     UPDATE, DELETE on the tables, and USAGE/SELECT on the sequences, of every
 //     schema the owner has created — public and every plugin schema — and the
 //     same on whatever the owner creates later (default privileges). Every
-//     repository, worker and the plugin runtime use this pool.
+//     repository and worker uses this pool. The SQL a plugin writes does not:
+//     it runs on that plugin's own role (pluginrole.go, SPA-18972).
 //
 // The app role's password is HMAC-SHA256(owner password, role) — the same
 // derivation as app_role.py in Galaxy-AI-Crawler / Galaxy-AI-Hackathon — so no
@@ -159,6 +159,113 @@ func quoteLiteral(s string) string {
 	return `'` + strings.ReplaceAll(s, `'`, `''`) + `'`
 }
 
+// sqlRunner is what *sql.DB and *sql.Tx share.
+type sqlRunner interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// ensureLoginRole makes role a login with no cluster-level power, a member of
+// no other role, whose password is password. what prefixes the errors. Safe to
+// repeat; it only writes what differs.
+func ensureLoginRole(ctx context.Context, q sqlRunner, what, role, password string) error {
+	rid := quoteIdent(role)
+	exec := func(stmt string) error {
+		if _, err := q.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("%s: %s: %w", what, stmt, err)
+		}
+		return nil
+	}
+
+	var exists bool
+	if err := q.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, role).Scan(&exists); err != nil {
+		return fmt.Errorf("%s: look up %s: %w", what, role, err)
+	}
+	if !exists {
+		if err := exec(`CREATE ROLE ` + rid + ` LOGIN NOINHERIT`); err != nil {
+			return err
+		}
+	}
+	const plainLogin = `SELECT rolcanlogin AND NOT (rolsuper OR rolbypassrls OR rolcreatedb
+		OR rolcreaterole OR rolreplication OR rolinherit) FROM pg_roles WHERE rolname = $1`
+	var plain bool
+	if err := q.QueryRowContext(ctx, plainLogin, role).Scan(&plain); err != nil {
+		return fmt.Errorf("%s: attributes: %w", what, err)
+	}
+	if !plain {
+		if err := exec(`ALTER ROLE ` + rid + ` WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT`); err != nil {
+			return err
+		}
+		if err := q.QueryRowContext(ctx, plainLogin, role).Scan(&plain); err != nil {
+			return fmt.Errorf("%s: attributes: %w", what, err)
+		}
+		if !plain {
+			return fmt.Errorf("%s: %s still has SUPERUSER/BYPASSRLS/CREATEDB/CREATEROLE", what, role)
+		}
+	}
+
+	// A non-superuser owner cannot read pg_authid: then the password is just
+	// set. Asked first, because a refused read would abort a transaction.
+	var readable bool
+	if err := q.QueryRowContext(ctx,
+		`SELECT has_table_privilege('pg_catalog.pg_authid', 'SELECT')`).Scan(&readable); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	var stored sql.NullString
+	if readable {
+		if err := q.QueryRowContext(ctx,
+			`SELECT rolpassword FROM pg_authid WHERE rolname = $1`, role).Scan(&stored); err != nil {
+			return fmt.Errorf("%s: read verifier of %s: %w", what, role, err)
+		}
+	}
+	if !VerifierMatches(stored.String, password) {
+		salt := make([]byte, 16)
+		if _, err := rand.Read(salt); err != nil {
+			return fmt.Errorf("%s: salt: %w", what, err)
+		}
+		v, err := ScramVerifier(password, salt, 4096)
+		if err != nil {
+			return fmt.Errorf("%s: verifier: %w", what, err)
+		}
+		// A verifier, not the password, is sent; the error never echoes it.
+		if _, err := q.ExecContext(ctx, `ALTER ROLE `+rid+` PASSWORD `+quoteLiteral(v)); err != nil {
+			return fmt.Errorf("%s: set password of %s: %w", what, role, err)
+		}
+	}
+
+	parents, err := queryStrings(ctx, q, `
+		SELECT m.rolname FROM pg_auth_members a
+		JOIN pg_roles r ON r.oid = a.member JOIN pg_roles m ON m.oid = a.roleid
+		WHERE r.rolname = $1`, role)
+	if err != nil {
+		return fmt.Errorf("%s: memberships: %w", what, err)
+	}
+	if len(parents) > 0 {
+		return fmt.Errorf("%s: %s is a member of %v — refusing to run on it", what, role, parents)
+	}
+	return nil
+}
+
+// queryStrings returns the single text column query selects.
+func queryStrings(ctx context.Context, q sqlRunner, query string, args ...any) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 // ProvisionAppRole makes role a DML-only login on the database owner reaches,
 // connecting as the owner. ownerDSN is only read for the owner's name and
 // password (to derive role's). Safe to run on every start.
@@ -187,67 +294,8 @@ func ProvisionAppRole(ctx context.Context, owner *sql.DB, ownerDSN, role string)
 		return nil
 	}
 
-	var exists bool
-	if err := owner.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, role).Scan(&exists); err != nil {
-		return fmt.Errorf("app role: look up %s: %w", role, err)
-	}
-	if !exists {
-		if err := exec(`CREATE ROLE ` + rid + ` LOGIN`); err != nil {
-			return err
-		}
-	}
-	if err := exec(`ALTER ROLE ` + rid + ` WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT`); err != nil {
+	if err := ensureLoginRole(ctx, owner, "app role", role, password); err != nil {
 		return err
-	}
-	var stored sql.NullString
-	if err := owner.QueryRowContext(ctx,
-		`SELECT rolpassword FROM pg_authid WHERE rolname = $1`, role).Scan(&stored); err != nil {
-		stored = sql.NullString{} // a non-superuser owner cannot read pg_authid: just set it
-	}
-	if !VerifierMatches(stored.String, password) {
-		salt := make([]byte, 16)
-		if _, err := rand.Read(salt); err != nil {
-			return fmt.Errorf("app role: salt: %w", err)
-		}
-		v, err := ScramVerifier(password, salt, 4096)
-		if err != nil {
-			return fmt.Errorf("app role: verifier: %w", err)
-		}
-		// A verifier, not the password, is sent; the error never echoes it.
-		if _, err := owner.ExecContext(ctx, `ALTER ROLE `+rid+` PASSWORD `+quoteLiteral(v)); err != nil {
-			return fmt.Errorf("app role: set password of %s: %w", role, err)
-		}
-	}
-
-	var parents []string
-	rows, err := owner.QueryContext(ctx, `
-		SELECT m.rolname FROM pg_auth_members a
-		JOIN pg_roles r ON r.oid = a.member JOIN pg_roles m ON m.oid = a.roleid
-		WHERE r.rolname = $1`, role)
-	if err != nil {
-		return fmt.Errorf("app role: memberships: %w", err)
-	}
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		parents = append(parents, p)
-	}
-	_ = rows.Close()
-	if len(parents) > 0 {
-		return fmt.Errorf("app role: %s is a member of %v — refusing to run on it", role, parents)
-	}
-	var super, bypass, createdb, createrole bool
-	if err := owner.QueryRowContext(ctx,
-		`SELECT rolsuper, rolbypassrls, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname = $1`,
-		role).Scan(&super, &bypass, &createdb, &createrole); err != nil {
-		return fmt.Errorf("app role: attributes: %w", err)
-	}
-	if super || bypass || createdb || createrole {
-		return fmt.Errorf("app role: %s still has SUPERUSER/BYPASSRLS/CREATEDB/CREATEROLE", role)
 	}
 
 	var dbname string
@@ -288,6 +336,19 @@ func ProvisionAppRole(ctx context.Context, owner *sql.DB, ownerDSN, role string)
 			}
 		}
 	}
+	// Functions that run with their owner's power are not open to every role
+	// (ClosePublic); the app role needs them to fill in tenant_id.
+	definers, err := queryStrings(ctx, owner, `
+		SELECT format('%I.%I(%s)', pronamespace::regnamespace::text, proname, pg_get_function_identity_arguments(oid))
+		FROM pg_proc WHERE prosecdef AND pronamespace = 'public'::regnamespace`)
+	if err != nil {
+		return fmt.Errorf("app role: functions: %w", err)
+	}
+	for _, f := range definers {
+		if err := exec(`GRANT EXECUTE ON ROUTINE ` + f + ` TO ` + rid); err != nil {
+			return err
+		}
+	}
 	// The ADR-051 marker says which tenant this database is (SPA-14150). The
 	// app role fills tenant_id through paca_db_tenant() (SECURITY DEFINER)
 	// and has no business reading or rewriting the marker itself.
@@ -315,7 +376,7 @@ func ProvisionAppRole(ctx context.Context, owner *sql.DB, ownerDSN, role string)
 }
 
 func ownedSchemas(ctx context.Context, owner *sql.DB, ownerName string) ([]string, error) {
-	rows, err := owner.QueryContext(ctx, `
+	out, err := queryStrings(ctx, owner, `
 		SELECT nspname FROM pg_namespace
 		WHERE nspname NOT LIKE 'pg\_%' AND nspname <> 'information_schema'
 		  AND (nspname = 'public' OR pg_get_userbyid(nspowner) = $1)
@@ -323,14 +384,5 @@ func ownedSchemas(ctx context.Context, owner *sql.DB, ownerName string) ([]strin
 	if err != nil {
 		return nil, fmt.Errorf("app role: schemas: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var out []string
-	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
+	return out, nil
 }

@@ -283,6 +283,22 @@ type PluginsConfig struct {
 	// metadata and artifacts.
 	MarketplaceTimeout time.Duration
 
+	// MarketplaceCatalogSHA256 (PLUGINS_MARKETPLACE_CATALOG_SHA256) pins the
+	// one catalog document plugins may be installed from, and through the
+	// hashes in it the version and files of each. Empty = not pinned.
+	MarketplaceCatalogSHA256 string
+
+	// AdminInstall (PLUGINS_ADMIN_INSTALL) lets a workspace's own admins
+	// install, upgrade, change, enable and delete plugins. Only whoever runs
+	// the deployment can set it. Off by default where people sign in with
+	// Vortex; on by default on a standalone installation.
+	AdminInstall bool
+
+	// Managed is true where Vortex is the source of identity (OIDC_ISSUER or
+	// GALAXY_TRUSTED_ISSUER). There plugins run only with DB_APP_ROLE set,
+	// and the catalog installs only when it is pinned (SPA-18972).
+	Managed bool
+
 	// Limits holds resource limits enforced on plugin WASM execution.
 	Limits PluginLimitsConfig
 }

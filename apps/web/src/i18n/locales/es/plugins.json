@@ -3,6 +3,8 @@
 		"loading": "Cargando mercado de plugins...",
 		"searchPlaceholder": "Buscar plugins",
 		"empty": "No se encontraron plugins en el mercado.",
+		"managedByPlatform": "La plataforma gestiona los plugins aquí. Pide a quien la administra que los instale, actualice o elimine.",
+		"actionFailed": "No se pudo completar la acción. Inténtalo de nuevo.",
 		"card": {
 			"installed": "Instalado",
 			"updateAvailable": "Actualización disponible",
