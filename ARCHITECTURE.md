@@ -265,7 +265,8 @@ sandboxes. In the Galaxy overlay these are gated behind the
 - **ChatDock event trigger** (`deploy/galaxy/README.md:81-108`): the
   `dock-trigger` service tails the task-assignment/mention Valkey streams; when a
   task is assigned to or `@mentions` the service user `galaxy-tasks-agent`, it
-  mints an RS256 token **as the assigner/mentioner** (`sub = users.oidc_sub`) and
+  mints an RS256 token **as the assigner/mentioner** (`sub = users.oidc_sub`,
+  proving itself with `GALAXY_APP_ID` + `GALAXY_APP_CLIENT_SECRET`) and
   runs the AgentOps `paca` assistant (react-agent, 23 `paca_*` + `wiki_*` tools),
   which works the task and always comments the result back.
 - **Skills:** the three PM analyst skills (`skills/galaxy-sprint-health`,
