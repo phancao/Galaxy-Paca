@@ -197,8 +197,8 @@ func newE2EEnvWithIdentityOwner(t *testing.T, directoryOwnsIdentity bool) *e2eEn
 		}
 	})
 
-	tm := jwttoken.New(e2eJWTSecret, e2eAccessTTL, e2eRefreshTTL)
 	userRepo := pgRepo.NewUserRepository(db)
+	tm := jwttoken.New(e2eJWTSecret, e2eAccessTTL, e2eRefreshTTL).WithPasswordVersions(userRepo)
 	roleRepo := pgRepo.NewGlobalRoleRepository(db)
 	authzStore := pgRepo.NewAuthzPermissionStore(db)
 	refreshStore := redisRepo.NewRefreshTokenStore(redisClient)

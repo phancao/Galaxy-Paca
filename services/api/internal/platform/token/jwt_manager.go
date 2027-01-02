@@ -2,7 +2,9 @@
 package jwttoken
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -17,6 +19,12 @@ type Manager struct {
 	accessTTL  time.Duration
 	refreshTTL time.Duration
 	tenant     string
+	passwords  PasswordVersions
+}
+
+// PasswordVersions tells which version the password of an account is at.
+type PasswordVersions interface {
+	PasswordVersion(ctx context.Context, subject string) (int64, error)
 }
 
 // New returns a Manager configured with the given secret and token lifetimes.
@@ -46,34 +54,47 @@ func (m *Manager) ForTenant(tenant string) *Manager {
 	return &c
 }
 
+// WithPasswordVersions returns a copy of the Manager whose Admit refuses the
+// sessions of a password that was replaced.
+func (m *Manager) WithPasswordVersions(p PasswordVersions) *Manager {
+	c := *m
+	c.passwords = p
+	return &c
+}
+
 // Tenant reports which tenant this Manager signs and accepts tokens for.
 func (m *Manager) Tenant() string { return m.tenant }
 
 // IssueAccess creates a signed access token for the given claims subject.
 func (m *Manager) IssueAccess(sub, username, role, familyID string, mustChangePassword bool) (string, error) {
-	return m.sign(sub, username, role, familyID, m.accessTTL, "access", false, mustChangePassword, nil)
+	return m.sign(sub, username, role, familyID, m.accessTTL, "access", false, mustChangePassword, domainauth.SessionOrigin{})
+}
+
+// IssueAccessSince is IssueAccess for a session of the given origin.
+func (m *Manager) IssueAccessSince(origin domainauth.SessionOrigin, sub, username, role, familyID string, mustChangePassword bool) (string, error) {
+	return m.sign(sub, username, role, familyID, m.accessTTL, "access", false, mustChangePassword, origin)
 }
 
 // IssueRefresh creates a signed refresh token with the Manager's default TTL.
 // The session is treated as persistent (rememberMe=true).
 func (m *Manager) IssueRefresh(sub, username, role, familyID string) (string, error) {
-	return m.sign(sub, username, role, familyID, m.refreshTTL, "refresh", true, false, nil)
+	return m.sign(sub, username, role, familyID, m.refreshTTL, "refresh", true, false, domainauth.SessionOrigin{})
 }
 
 // IssueRefreshWithTTL creates a signed refresh token with an explicit TTL and
 // rememberMe flag. Use this instead of IssueRefresh when the caller needs to
 // honour the user's "remember me" preference.
 func (m *Manager) IssueRefreshWithTTL(sub, username, role, familyID string, rememberMe bool, ttl time.Duration) (string, error) {
-	return m.sign(sub, username, role, familyID, ttl, "refresh", rememberMe, false, nil)
+	return m.sign(sub, username, role, familyID, ttl, "refresh", rememberMe, false, domainauth.SessionOrigin{})
 }
 
-// IssueRefreshSince is IssueRefreshWithTTL for a session that began at
-// signedInAt, which the token then carries.
-func (m *Manager) IssueRefreshSince(signedInAt time.Time, sub, username, role, familyID string, rememberMe bool, ttl time.Duration) (string, error) {
-	return m.sign(sub, username, role, familyID, ttl, "refresh", rememberMe, false, jwt.NewNumericDate(signedInAt))
+// IssueRefreshSince is IssueRefreshWithTTL for a session of the given origin,
+// whose sign-in time the token then carries.
+func (m *Manager) IssueRefreshSince(origin domainauth.SessionOrigin, sub, username, role, familyID string, rememberMe bool, ttl time.Duration) (string, error) {
+	return m.sign(sub, username, role, familyID, ttl, "refresh", rememberMe, false, origin)
 }
 
-func (m *Manager) sign(sub, username, role, familyID string, ttl time.Duration, kind string, rememberMe bool, mustChangePassword bool, signedInAt *jwt.NumericDate) (string, error) {
+func (m *Manager) sign(sub, username, role, familyID string, ttl time.Duration, kind string, rememberMe bool, mustChangePassword bool, origin domainauth.SessionOrigin) (string, error) {
 	now := time.Now()
 	claims := domainauth.Claims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -88,9 +109,13 @@ func (m *Manager) sign(sub, username, role, familyID string, ttl time.Duration, 
 		Kind:               kind,
 		FamilyID:           familyID,
 		RememberMe:         rememberMe,
-		SignedInAt:         signedInAt,
+		PasswordVersion:    origin.PasswordVersion,
+		WithVortex:         origin.WithVortex,
 		MustChangePassword: mustChangePassword,
 		Tenant:             m.tenant,
+	}
+	if kind == "refresh" && !origin.SignedInAt.IsZero() {
+		claims.SignedInAt = jwt.NewNumericDate(origin.SignedInAt)
 	}
 
 	t := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -148,5 +173,28 @@ func (m *Manager) Verify(tokenStr string) (*domainauth.Claims, error) {
 		return nil, fmt.Errorf("token: minted for tenant %q, presented to %q", claims.Tenant, m.tenant)
 	}
 
+	return claims, nil
+}
+
+// Admit is Verify for a token that is being used: it also refuses the token of a
+// session begun with a password that was replaced or dropped since (SPA-19262).
+// ErrSessionCheckUnavailable means that could not be found out; the token must
+// not be accepted then, and is not invalid either.
+func (m *Manager) Admit(ctx context.Context, tokenStr string) (*domainauth.Claims, error) {
+	claims, err := m.Verify(tokenStr)
+	if err != nil {
+		return nil, domainauth.ErrTokenInvalid
+	}
+	if m.passwords == nil || claims.WithVortex {
+		return claims, nil
+	}
+	version, err := m.passwords.PasswordVersion(ctx, claims.Subject)
+	if err != nil {
+		slog.ErrorContext(ctx, "session check failed", "error", err)
+		return nil, domainauth.ErrSessionCheckUnavailable
+	}
+	if version != claims.PasswordVersion {
+		return nil, domainauth.ErrSessionInvalidated
+	}
 	return claims, nil
 }

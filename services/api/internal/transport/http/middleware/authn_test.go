@@ -114,6 +114,33 @@ func TestAuthn_ValidAccessTokenInHeader(t *testing.T) {
 	}
 }
 
+type brokenVersions struct{}
+
+func (brokenVersions) PasswordVersion(context.Context, string) (int64, error) {
+	return 0, errors.New("the database is down")
+}
+
+// SPA-19262: if it cannot be found out whether the session has ended, the token
+// is not accepted, and not called invalid either: a 401 signs the browser out.
+func TestAuthn_SessionCheckUnavailable(t *testing.T) {
+	tm := newTestTokenManager().WithPasswordVersions(brokenVersions{})
+	at, err := tm.IssueAccess("user-id", "alice", "USER", "fam", false)
+	if err != nil {
+		t.Fatalf("issue access token: %v", err)
+	}
+	for name, authn := range map[string]func(http.Handler) http.Handler{"required": Authn(tm), "optional": OptionalAuthn(tm)} {
+		r := chi.NewRouter()
+		r.With(authn).Get("/protected", okHandler)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/protected", nil)
+		req.Header.Set("Authorization", "Bearer "+at)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "AUTH_SESSION_CHECK_UNAVAILABLE") {
+			t.Errorf("%s: got %d (%s)", name, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestAuthn_RefreshTokenRejected(t *testing.T) {
 	tm := newTestTokenManager()
 	rt, err := tm.IssueRefresh("user-id", "alice", "USER", "fam")

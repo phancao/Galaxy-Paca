@@ -11,6 +11,7 @@ export const ApiErrorCode = {
 	Unauthenticated: "AUTH_UNAUTHENTICATED",
 	NotMember: "AUTH_NOT_MEMBER",
 	MembershipUnavailable: "AUTH_MEMBERSHIP_UNAVAILABLE",
+	SessionCheckUnavailable: "AUTH_SESSION_CHECK_UNAVAILABLE",
 
 	// Password / session gate errors.
 	PasswordChangeRequired: "AUTH_PASSWORD_CHANGE_REQUIRED",
@@ -108,7 +109,8 @@ export function isPasswordChangeRequired(err: unknown): boolean {
 }
 
 /**
- * Returns true when Vortex could not say whether the person is still a member.
+ * Returns true when the API could not find out whether the person is still a
+ * member, or whether the session has ended.
  * The session is still good, so this must offer a retry, not the login page.
  */
 export function isMembershipUnavailable(err: unknown): boolean {
@@ -117,7 +119,8 @@ export function isMembershipUnavailable(err: unknown): boolean {
 	};
 	return (
 		e?.response?.status === 503 &&
-		e?.response?.data?.error_code === ApiErrorCode.MembershipUnavailable
+		(e?.response?.data?.error_code === ApiErrorCode.MembershipUnavailable ||
+			e?.response?.data?.error_code === ApiErrorCode.SessionCheckUnavailable)
 	);
 }
 

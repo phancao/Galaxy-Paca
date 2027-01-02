@@ -268,6 +268,26 @@ func TestLoad_AdminUsernameTooShort(t *testing.T) {
 	}
 }
 
+// SPA-19262: only a deployment without the Vortex sign-in needs the password.
+func TestLoad_AdminPasswordIsOptionalWithVortex(t *testing.T) {
+	setLoadDefaults(t)
+	t.Setenv("ADMIN_PASSWORD", "")
+	t.Setenv("OIDC_TENANT", "galaxy")
+	t.Setenv("GALAXY_INTERNAL_SERVICE_SECRET", "s")
+	t.Setenv("GALAXY_TRUSTED_ISSUER", "https://portal.example.test")
+	t.Setenv("GALAXY_BEARER_AUDIENCE", "https://portal.example.test/mcp")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ADMIN_PASSWORD") {
+		t.Fatalf("with platform tokens only: %v", err)
+	}
+	t.Setenv("OIDC_ISSUER", "https://portal.example.test")
+	t.Setenv("OIDC_CLIENT_ID", "paca")
+	t.Setenv("OIDC_CLIENT_SECRET", "s")
+	t.Setenv("OIDC_REDIRECT_URL", "https://paca.example.test/callback")
+	if _, err := Load(); err != nil {
+		t.Fatalf("with the Vortex sign-in: %v", err)
+	}
+}
+
 func TestLoad_AdminPasswordTooShort(t *testing.T) {
 	setLoadDefaults(t)
 	t.Setenv("ADMIN_PASSWORD", "short")

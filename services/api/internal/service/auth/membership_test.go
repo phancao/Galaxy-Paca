@@ -113,7 +113,7 @@ func TestRefresh_ASessionEndsCountedFromSignIn(t *testing.T) {
 	const week, limit = 7 * 24 * time.Hour, 30 * 24 * time.Hour
 	signedIn := func(ago time.Duration) string {
 		t.Helper()
-		token, err := tm.IssueRefreshSince(time.Now().Add(-ago), uuid.NewString(), "alice", "USER", "fam", true, week)
+		token, err := tm.IssueRefreshSince(domainauth.SessionOrigin{SignedInAt: time.Now().Add(-ago)}, uuid.NewString(), "alice", "USER", "fam", true, week)
 		if err != nil {
 			t.Fatal(err)
 		}

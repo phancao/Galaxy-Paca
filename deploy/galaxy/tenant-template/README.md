@@ -60,8 +60,8 @@ The script:
    `PACA_TENANTS_DIR`) and renders `.env.tenant` (mode 600) from
    `env.tenant.template`:
    - `__TENANT__` / `__DOMAIN__` placeholders replaced;
-   - fresh `openssl rand -hex 32` for every secret (Postgres, JWT, admin
-     break-glass, 64-hex `ENCRYPTION_KEY`, MinIO, agent pre-shared keys —
+   - fresh `openssl rand -hex 32` for every secret (Postgres, JWT,
+     64-hex `ENCRYPTION_KEY`, MinIO, agent pre-shared keys —
      each one distinct);
    - `COMPOSE_PROJECT_NAME=paca-<tenant>`,
      `GATEWAY_NETWORK_ALIAS=paca-<tenant>-gateway`,

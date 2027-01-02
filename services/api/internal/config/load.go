@@ -3,6 +3,7 @@
 package config
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -118,14 +119,6 @@ func Load() (*Config, error) {
 			"config: ADMIN_USERNAME must be at least %d characters", minUsernameLength))
 	}
 
-	adminPass, err := requireEnv("ADMIN_PASSWORD")
-	if err != nil {
-		errs = append(errs, err)
-	} else if len(adminPass) < minPasswordLength {
-		errs = append(errs, fmt.Errorf(
-			"config: ADMIN_PASSWORD must be at least %d characters", minPasswordLength))
-	}
-
 	storageAccessKey, err := requireEnv("STORAGE_ACCESS_KEY_ID")
 	if err != nil {
 		errs = append(errs, err)
@@ -183,6 +176,19 @@ func Load() (*Config, error) {
 	audience := bearerAudience(env("GALAXY_BEARER_AUDIENCE", ""), portal)
 	if trustedIssuer != "" && audience == "" {
 		errs = append(errs, fmt.Errorf("config: GALAXY_BEARER_AUDIENCE must be set when GALAXY_TRUSTED_ISSUER is set (or set GALAXY_PORTAL_ORIGIN to an absolute http(s) URL to derive <origin>%s)", bearerAudiencePath))
+	}
+
+	adminPass := env("ADMIN_PASSWORD", "")
+	if oidcIssuer == "" {
+		// Without the Vortex sign-in this is the first way in (SPA-19262), also
+		// where platform bearer tokens are accepted.
+		if adminPass == "" {
+			_, err := requireEnv("ADMIN_PASSWORD")
+			errs = append(errs, err)
+		} else if len(adminPass) < minPasswordLength {
+			errs = append(errs, fmt.Errorf(
+				"config: ADMIN_PASSWORD must be at least %d characters", minPasswordLength))
+		}
 	}
 
 	// With Vortex identities, every session refresh and API key asks Identity
@@ -271,8 +277,9 @@ func Load() (*Config, error) {
 			SessionMaxTTL:     sessionMaxTTL,
 		},
 		Admin: AdminConfig{
-			Username: adminUser,
-			Password: adminPass,
+			Username:    adminUser,
+			Password:    adminPass,
+			NewPassword: rand.Text,
 		},
 		Storage: StorageConfig{
 			Provider:        env("STORAGE_PROVIDER", "minio"),

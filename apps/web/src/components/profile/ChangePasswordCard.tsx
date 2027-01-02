@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "@tanstack/react-router";
 import { KeyRound } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -29,11 +30,11 @@ export function ChangePasswordCard({ mustChange }: ChangePasswordCardProps) {
 	const { t } = useTranslation("profile");
 	const { t: tCommon } = useTranslation("common");
 	const queryClient = useQueryClient();
+	const router = useRouter();
 	const [currentPassword, setCurrentPassword] = useState("");
 	const [newPassword, setNewPassword] = useState("");
 	const [confirmPassword, setConfirmPassword] = useState("");
 	const [error, setError] = useState<string | null>(null);
-	const [success, setSuccess] = useState(false);
 
 	const mutation = useMutation({
 		mutationFn: async () => {
@@ -52,16 +53,12 @@ export function ChangePasswordCard({ mustChange }: ChangePasswordCardProps) {
 			return changeMyPassword(currentPassword, newPassword);
 		},
 		onSuccess: () => {
-			void queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
-			setCurrentPassword("");
-			setNewPassword("");
-			setConfirmPassword("");
-			setError(null);
-			setSuccess(true);
+			// This session ended with the old password: sign in again.
+			queryClient.clear();
+			void router.navigate({ to: "/" });
 		},
 		onError: (err: Error) => {
 			setError(err.message ?? t("changePassword.errors.changeFailed"));
-			setSuccess(false);
 		},
 	});
 
@@ -131,11 +128,6 @@ export function ChangePasswordCard({ mustChange }: ChangePasswordCardProps) {
 						/>
 					</div>
 					{error ? <p className="text-sm text-destructive">{error}</p> : null}
-					{success ? (
-						<p className="text-sm text-primary">
-							{t("changePassword.success")}
-						</p>
-					) : null}
 				</div>
 			</CardContent>
 

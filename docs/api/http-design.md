@@ -465,6 +465,10 @@ own. The write that links an account drops its password, and a `password` sent
 when creating a linked account is ignored. `POST /api/v1/auth/login` answers for
 such an account exactly as for a wrong password.
 
+A session begun with a password ends when that password is replaced or dropped
+(SPA-19262): its tokens get 401 `AUTH_TOKEN_INVALID`, for refreshing too. If that
+cannot be checked, the answer is 503 `AUTH_SESSION_CHECK_UNAVAILABLE`; try again.
+
 ### `PATCH /api/v1/admin/users/:userId/password`
 
 Function:

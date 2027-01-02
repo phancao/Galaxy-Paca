@@ -36,6 +36,7 @@ func openUserRepoTestDB(t *testing.T) (*sqlx.DB, uuid.UUID) {
 			id TEXT PRIMARY KEY,
 			username TEXT NOT NULL,
 			password_hash TEXT NOT NULL,
+			password_version INTEGER NOT NULL DEFAULT 0,
 			full_name TEXT NOT NULL,
 			role_id TEXT NOT NULL,
 			must_change_password INTEGER NOT NULL DEFAULT 0,

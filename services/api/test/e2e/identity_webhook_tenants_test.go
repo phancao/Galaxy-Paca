@@ -96,6 +96,29 @@ type multiTenantApp struct {
 
 func startMultiTenantApp(t *testing.T, extra ...map[string]string) *multiTenantApp {
 	t.Helper()
+	app, cfg := prepareMultiTenantApp(t, extra...)
+	app.run(t, cfg)
+	return app
+}
+
+// run serves the application until the test ends.
+func (app *multiTenantApp) run(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	api, err := bootstrap.New(cfg)
+	if err != nil {
+		t.Fatalf("start the application: %v", err)
+	}
+	go func() { _ = api.Run() }()
+	// Not waited for: each background consumer takes up to five seconds to stop,
+	// one after the other, and nothing here depends on them.
+	t.Cleanup(func() { go func() { _ = api.Shutdown(context.Background()) }() })
+	app.waitReady(t)
+}
+
+// prepareMultiTenantApp makes three empty databases and the configuration, and
+// starts nothing.
+func prepareMultiTenantApp(t *testing.T, extra ...map[string]string) (*multiTenantApp, *config.Config) {
+	t.Helper()
 	if os.Getenv("PACA_E2E") != "1" {
 		t.Skip("set PACA_E2E=1 to run e2e tests (requires Docker)")
 	}
@@ -163,17 +186,8 @@ func startMultiTenantApp(t *testing.T, extra ...map[string]string) *multiTenantA
 	if err != nil {
 		t.Fatalf("load config: %v", err)
 	}
-	api, err := bootstrap.New(cfg)
-	if err != nil {
-		t.Fatalf("start the application: %v", err)
-	}
-	go func() { _ = api.Run() }()
-	// Not waited for: each background consumer takes up to five seconds to stop,
-	// one after the other, and nothing here depends on them.
-	t.Cleanup(func() { go func() { _ = api.Shutdown(context.Background()) }() })
 	app.base = "http://127.0.0.1:" + port
-	app.waitReady(t)
-	return app
+	return app, cfg
 }
 
 func freePort(t *testing.T) string {

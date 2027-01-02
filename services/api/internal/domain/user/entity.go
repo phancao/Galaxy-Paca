@@ -29,9 +29,11 @@ const NoPassword = "!"
 // User is the core user aggregate.  PasswordHash must never leave the domain
 // boundary; the transport layer uses DTOs without this field.
 type User struct {
-	ID                 uuid.UUID
-	Username           string
-	PasswordHash       string
+	ID           uuid.UUID
+	Username     string
+	PasswordHash string
+	// PasswordVersion changes whenever PasswordHash does. The database counts it.
+	PasswordVersion    int64
 	FullName           string
 	MustChangePassword bool
 	// RoleID is the foreign-key reference to the global_roles table.
