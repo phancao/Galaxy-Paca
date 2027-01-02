@@ -112,14 +112,13 @@ func TestE2EFirstAdministratorPasswords(t *testing.T) {
 	}
 	wantNoPassword(t, "the log", logged)
 
-	// The configured password is the primary's; beta and gamma, created one
-	// right after the other, each have their own.
-	if len(made) != 2 || made[0] == made[1] {
-		t.Fatalf("%d passwords were made, want one for each of two new tenants", len(made))
+	// Each tenant has its own, the primary too; the configured one opens none.
+	if len(made) != 3 || made[0] == made[1] || made[0] == made[2] || made[1] == made[2] {
+		t.Fatalf("%d passwords were made, want one for each of three new tenants", len(made))
 	}
-	for tenant, own := range map[string]string{"galaxy": configuredPassword, "beta": made[0], "gamma": made[1]} {
-		row := app.firstAdminPassword(t, tenant)
-		for _, password := range []string{configuredPassword, made[0], made[1]} {
+	for i, tenant := range tenants {
+		own, row := made[i], app.firstAdminPassword(t, tenant)
+		for _, password := range append([]string{configuredPassword}, made...) {
 			if opens(row, password) != (password == own) {
 				t.Errorf("%s: opened by another tenant's password, or not by its own", tenant)
 			}
@@ -138,6 +137,21 @@ func TestE2EFirstAdministratorPasswords(t *testing.T) {
 			if app.firstAdminPassword(t, tenant) != before[tenant] {
 				t.Errorf("%s: the password changed", tenant)
 			}
+		}
+	})
+
+	// As on a system from before this rule. That a start leaves it alone is
+	// checked next: only the command replaces a password.
+	old, err := bcrypt.GenerateFromPassword([]byte(configuredPassword), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.exec(t, "galaxy", `UPDATE users SET password_hash = $1 WHERE username = $2`, string(old), firstAdminName)
+	t.Run("a restart leaves the password of an older system", func(t *testing.T) {
+		count := len(made)
+		bootQuietly(t, cfg)
+		if len(made) != count || !opens(app.firstAdminPassword(t, "galaxy"), configuredPassword) {
+			t.Error("the start replaced a password that was there")
 		}
 	})
 
@@ -199,7 +213,7 @@ func TestE2EFirstAdministratorPasswords(t *testing.T) {
 		}
 		password := strings.TrimSpace(readPrivateFile(t, filepath.Join(dir, "beta.password")))
 		after := app.firstAdminPassword(t, "beta")
-		if password != made[len(made)-1] || !opens(after, password) || opens(after, made[0]) {
+		if password != made[len(made)-1] || !opens(after, password) || opens(after, made[1]) {
 			t.Error("the stored password is not the new one in the file")
 		}
 		if app.usersTable(t, "galaxy")+app.usersTable(t, "gamma") != others {

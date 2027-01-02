@@ -157,7 +157,8 @@ Manual checklist (in order):
 
 Notes:
   - .env.tenant contains live secrets — never commit it, never paste it into
-    chat/tickets. ADMIN_PASSWORD is the local break-glass admin login.
+    chat/tickets. ADMIN_PASSWORD opens nothing here: the
+    admin gets a random password (deploy/galaxy/README.md, SPA-19262).
   - Park the stack:    docker compose -p ${PROJECT} ... stop
   - Tear down (keeps volumes):  docker compose -p ${PROJECT} ... down
   - DANGER full wipe:  docker compose -p ${PROJECT} ... down -v

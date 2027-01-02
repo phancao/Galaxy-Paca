@@ -346,8 +346,10 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	if err := seedDefaultRoles(context.Background(), db, userRepo, globalRoleRepo, cfg.Admin.Username, log); err != nil {
 		return nil, fmt.Errorf("bootstrap: %w", err)
 	}
+	// A nameless tenant is a deployment without the Vortex sign-in: one
+	// workspace whose only way in is the password its operator configured.
 	firstPassword := cfg.Admin.NewPassword
-	if tc.Code == cfg.Primary().Code {
+	if tc.Code == "" {
 		firstPassword = func() string { return cfg.Admin.Password }
 	}
 	if err := seedAdmin(context.Background(), userRepo, globalRoleRepo, cfg.Admin.Username, firstPassword, log); err != nil {

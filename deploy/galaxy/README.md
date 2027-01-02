@@ -88,8 +88,8 @@ Nâng cấp không tự bỏ mật khẩu cũ. Việc ấy không lấy lại đ
 
 Mỗi tenant có một mật khẩu quản trị ban đầu riêng:
 
-- `ADMIN_PASSWORD` chỉ dành cho tenant chính, và chỉ đọc lúc tenant ấy được tạo.
-- Mỗi tenant khác được sinh một mật khẩu ngẫu nhiên lúc tạo. Chỉ mã băm được lưu; không in ra nhật ký, không ghi ra tệp. Cần một mật khẩu dùng được thì chạy lệnh đổi bên dưới.
+- Mỗi tenant, kể cả tenant chính, được sinh một mật khẩu ngẫu nhiên lúc tạo. Chỉ mã băm được lưu; không in ra nhật ký, không ghi ra tệp. Cần một mật khẩu dùng được thì chạy lệnh đổi bên dưới.
+- `ADMIN_PASSWORD` không mở được tenant nào có tên. Nó chỉ dùng cho bản cài không có đăng nhập Vortex, lúc khởi động lần đầu.
 - Khởi động lại không đổi mật khẩu đã có.
 - Tài khoản đã nối đăng nhập Vortex thì không có mật khẩu.
 
@@ -113,7 +113,7 @@ docker compose <các tệp -f như lúc up> run --rm --no-deps -v <thư mục>:/
 - Hai tệp được ghi xong rồi tài khoản mới đổi. Đã có tệp cùng tên thì lệnh dừng, không đổi gì.
 - Phiên đang đăng nhập không bị ngắt.
 
-Đổi cho tenant chính xong thì đặt `ADMIN_PASSWORD` thành một giá trị ngẫu nhiên khác. Giá trị cũ không được dùng lại cho tenant nào.
+Đổi xong mọi tenant thì đặt `ADMIN_PASSWORD` thành một giá trị ngẫu nhiên khác, không dùng ở đâu.
 
 ## Plugins
 
