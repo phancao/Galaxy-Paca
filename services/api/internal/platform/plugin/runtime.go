@@ -428,7 +428,7 @@ func (r *Runtime) dispatchEvent(ctx context.Context, inst *pluginInstance, topic
 		return
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, r.limits.MaxCallDuration)
+	callCtx, cancel := context.WithTimeout(withEventScope(ctx, data), r.limits.MaxCallDuration)
 	_, _ = fn.Call(callCtx, topicPtrLen[0], topicPtrLen[1], ptrLen[0], ptrLen[1])
 	cancel()
 }
@@ -782,16 +782,16 @@ func (r *Runtime) loadTaskAssigneeIDs(ctx context.Context, taskIDs []uuid.UUID) 
 
 // registerCoreFunctions adds paca.tasks_list, paca.task_get,
 // paca.project_get, paca.members_list to the host module builder.
-// All results are scoped to the authorised project extracted from the
-// request context value set by the Gin auth middleware.
+// Each is confined to the project of the running call and to what its caller may
+// read there; see authorizeProject.
 func (r *Runtime) registerCoreFunctions(b wazero.HostModuleBuilder, _ plugindom.Plugin) {
 	// paca.tasks_list(projectIdPtr, projectIdLen) -> (jsonPtr, jsonLen)
 	b.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, m api.Module, stack []uint64) {
 			projectIDStr, _ := readString(m, stack[0], stack[1])
-			projectID, err := uuid.Parse(projectIDStr)
+			projectID, err := r.authorizeProjectID(ctx, projectIDStr, authz.PermissionTasksRead)
 			if err != nil {
-				copy(stack, writeErrorResult(m, fmt.Errorf("paca.tasks_list: invalid project_id: %w", err)))
+				copy(stack, writeErrorResult(m, err))
 				return
 			}
 
@@ -857,17 +857,25 @@ func (r *Runtime) registerCoreFunctions(b wazero.HostModuleBuilder, _ plugindom.
 				copy(stack, writeErrorResult(m, err))
 				return
 			}
+			projectID, err := r.authorizeProject(ctx, authz.PermissionTasksRead)
+			if err != nil {
+				copy(stack, writeErrorResult(m, err))
+				return
+			}
 
 			row := r.services.DB.QueryRowContext(ctx,
-				`SELECT id, project_id, title, status_id, task_number
-				 FROM tasks WHERE id = $1 AND deleted_at IS NULL`, taskID)
+				`SELECT id, title, status_id, task_number
+				 FROM tasks WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL`, taskID, projectID)
 			var (
-				id, projectID uuid.UUID
-				title         string
-				statusID      *uuid.UUID
-				num           int
+				id       uuid.UUID
+				title    string
+				statusID *uuid.UUID
+				num      int
 			)
-			if err := row.Scan(&id, &projectID, &title, &statusID, &num); err != nil {
+			if err := row.Scan(&id, &title, &statusID, &num); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					err = errNotFound
+				}
 				copy(stack, writeErrorResult(m, err))
 				return
 			}
@@ -888,7 +896,7 @@ func (r *Runtime) registerCoreFunctions(b wazero.HostModuleBuilder, _ plugindom.
 	b.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, m api.Module, stack []uint64) {
 			projectIDStr, _ := readString(m, stack[0], stack[1])
-			projectID, err := uuid.Parse(projectIDStr)
+			projectID, err := r.authorizeProjectID(ctx, projectIDStr, authz.PermissionProjectsRead)
 			if err != nil {
 				copy(stack, writeErrorResult(m, err))
 				return
@@ -913,7 +921,7 @@ func (r *Runtime) registerCoreFunctions(b wazero.HostModuleBuilder, _ plugindom.
 	b.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, m api.Module, stack []uint64) {
 			projectIDStr, _ := readString(m, stack[0], stack[1])
-			projectID, err := uuid.Parse(projectIDStr)
+			projectID, err := r.authorizeProjectID(ctx, projectIDStr, authz.PermissionProjectMembersRead)
 			if err != nil {
 				copy(stack, writeErrorResult(m, err))
 				return
@@ -974,8 +982,10 @@ type HTTPRequest struct {
 	CallerID   string            `json:"caller_id"`
 	UserID     string            `json:"user_id"`
 	CallerRole string            `json:"caller_role"`
-	Headers    map[string]string `json:"headers"`
-	Body       []byte            `json:"body"`
+	// AgentID is set when an agent calls; the host decides permissions by it.
+	AgentID uuid.UUID         `json:"-"`
+	Headers map[string]string `json:"headers"`
+	Body    []byte            `json:"body"`
 }
 
 func (r *Runtime) registerHTTPFunctions(b wazero.HostModuleBuilder, _ plugindom.Plugin) {
@@ -1047,13 +1057,7 @@ func (r *Runtime) registerHTTPFunctions(b wazero.HostModuleBuilder, _ plugindom.
 		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, m api.Module, stack []uint64) {
 			permission, _ := readString(m, stack[0], stack[1])
 			req, _ := ctx.Value(pluginRequestKey{}).(*HTTPRequest)
-			if req == nil || permission == "" || r.services.Authorizer == nil {
-				stack[0] = 0
-				return
-			}
-
-			userID, err := uuid.Parse(req.UserID)
-			if err != nil {
+			if req == nil || permission == "" {
 				stack[0] = 0
 				return
 			}
@@ -1068,7 +1072,7 @@ func (r *Runtime) registerHTTPFunctions(b wazero.HostModuleBuilder, _ plugindom.
 				projectID = &pid
 			}
 
-			granted, err := r.services.Authorizer.HasPermissions(ctx, userID, projectID, authz.Permission(permission))
+			granted, err := r.callerHolds(ctx, req, projectID, authz.Permission(permission))
 			if err != nil || !granted {
 				stack[0] = 0
 				return
@@ -1084,24 +1088,43 @@ func (r *Runtime) registerHTTPFunctions(b wazero.HostModuleBuilder, _ plugindom.
 
 func (r *Runtime) registerEventFunctions(b wazero.HostModuleBuilder, p plugindom.Plugin) {
 	// paca.event_emit(topicPtr, topicLen, payloadPtr, payloadLen) -> (ok i32)
+	//
+	// Sends an event to the people who have the call's project open. The host
+	// names it plugin.<plugin>.<name> and sets its project; who receives it is
+	// not the plugin's to choose.
 	b.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, m api.Module, stack []uint64) {
 			topic, _ := readString(m, stack[0], stack[1])
 			payload, _ := readString(m, stack[2], stack[3])
 
-			if r.services.Publisher != nil {
-				var v any
-				_ = json.Unmarshal([]byte(payload), &v)
-				if v == nil {
-					v = map[string]any{}
+			stack[0] = 0
+			topic, err := pluginTopic(p.Name, topic)
+			if err != nil {
+				r.log.Warn("paca.event_emit: refused", "plugin", p.Name, "error", err)
+				return
+			}
+			projectID, err := r.authorizeProject(ctx, authz.PermissionProjectsRead)
+			if err != nil {
+				r.log.Warn("paca.event_emit: no project the caller may use", "plugin", p.Name, "topic", topic, "error", err)
+				return
+			}
+			fields := map[string]any{}
+			if payload != "" {
+				if err := json.Unmarshal([]byte(payload), &fields); err != nil || fields == nil {
+					r.log.Warn("paca.event_emit: payload is not a JSON object", "plugin", p.Name, "topic", topic)
+					return
 				}
-				if err := r.services.Publisher.Publish(ctx, "paca.events", map[string]any{
+			}
+			fields["project_id"] = projectID.String()
+			delete(fields, "recipient_user_id")
+
+			if r.services.Publisher != nil {
+				if err := r.services.Publisher.Publish(ctx, events.ChannelRealtime, map[string]any{
 					"type":    topic,
 					"source":  p.Name,
-					"payload": v,
+					"payload": fields,
 				}); err != nil {
 					r.log.Error("paca.event_emit", "plugin", p.Name, "error", err)
-					stack[0] = 0
 					return
 				}
 			}
@@ -1122,9 +1145,10 @@ func (r *Runtime) registerEventFunctions(b wazero.HostModuleBuilder, p plugindom
 	// Appends a task-activity event to paca.task_activities stream so the
 	// ActivityConsumer worker can persist it to PostgreSQL.
 	// Payload JSON shape:
-	//   {"task_id":"uuid","activity_type":"task.checklist.created","content":{...}}
-	// actor_id and project_id are derived from the request context to prevent
-	// spoofing; plugin-supplied values for those fields are ignored.
+	//   {"task_id":"uuid","activity_type":"checklist.created","content":{...}}
+	// The type is recorded as plugin.<plugin>.<activity_type>. actor_id and
+	// project_id come from the running call; values the plugin supplies for them
+	// are ignored. An activity recorded while handling an event has no actor.
 	b.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, m api.Module, stack []uint64) {
 			raw, _ := readString(m, stack[0], stack[1])
@@ -1147,40 +1171,16 @@ func (r *Runtime) registerEventFunctions(b wazero.HostModuleBuilder, p plugindom
 				return
 			}
 
-			// Derive actor_id and project_id from the authenticated request
-			// context.  These must not be trusted from the plugin payload to
-			// prevent actor impersonation or cross-project writes.
-			var actorID, projectIDStr string
-			if req, ok := ctx.Value(pluginRequestKey{}).(*HTTPRequest); ok {
-				actorID = req.UserID
-				projectIDStr = req.ProjectID
-			}
-
-			if projectIDStr == "" {
-				r.log.Warn("paca.activity_record: missing project context", "plugin", p.Name)
-				stack[0] = 0
-				return
-			}
-			projectID, err := uuid.Parse(projectIDStr)
+			activityType, err := pluginTopic(p.Name, inp.ActivityType)
 			if err != nil {
-				r.log.Warn("paca.activity_record: invalid project_id in context", "plugin", p.Name)
+				r.log.Warn("paca.activity_record: refused", "plugin", p.Name, "error", err)
 				stack[0] = 0
 				return
 			}
-
-			// Require a non-empty actor_id so every activity has an
-			// attributable author; an empty UserID indicates the request
-			// is unauthenticated or the claim is missing.
-			if actorID == "" {
-				r.log.Warn("paca.activity_record: missing actor in context", "plugin", p.Name)
-				stack[0] = 0
-				return
-			}
-
-			// Verify the task belongs to the project derived from the request
-			// context before writing to the activity stream.
-			if r.services.DB == nil {
-				r.log.Warn("paca.activity_record: DB not available", "plugin", p.Name)
+			// The same permission as commenting on a task.
+			projectID, err := r.authorizeProject(ctx, authz.PermissionTasksWrite)
+			if err != nil {
+				r.log.Warn("paca.activity_record: no project the caller may write in", "plugin", p.Name, "error", err)
 				stack[0] = 0
 				return
 			}
@@ -1207,16 +1207,18 @@ func (r *Runtime) registerEventFunctions(b wazero.HostModuleBuilder, p plugindom
 				"id":            activityID,
 				"task_id":       taskID.String(),
 				"project_id":    projectID.String(),
-				"activity_type": inp.ActivityType,
+				"activity_type": activityType,
 				"content":       string(contentBytes),
 				"created_at":    now.Format(time.RFC3339Nano),
 				"updated_at":    now.Format(time.RFC3339Nano),
 			}
-			payload["actor_id"] = actorID
+			if _, req, _ := callScope(ctx); req != nil {
+				payload["actor_id"] = req.UserID
+			}
 			if r.services.Publisher != nil {
-				_ = r.services.Publisher.Append(ctx, events.StreamTaskActivities, inp.ActivityType, payload)
+				_ = r.services.Publisher.Append(ctx, events.StreamTaskActivities, activityType, payload)
 				_ = r.services.Publisher.Publish(ctx, events.ChannelRealtime, map[string]any{
-					"type":    inp.ActivityType,
+					"type":    activityType,
 					"payload": payload,
 				})
 			}

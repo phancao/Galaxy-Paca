@@ -56,6 +56,9 @@ export function eventNamespace(type: string): EventNamespace | undefined {
 	// agent.* events are task-scoped (conversation started/finished/events) and
 	// require the same tasks.read permission.
 	if (type.startsWith("agent.")) return "tasks";
+	// plugin.<plugin>.* events carry what a plugin recorded or announced in one
+	// project. The API sets the prefix and the project.
+	if (type.startsWith("plugin.")) return "tasks";
 	// workflow.assigned is task-scoped (the automation engine reassigning a
 	// task) — special-cased ahead of the generic workflow.* rule below so it
 	// routes on tasks.read rather than workflows.read.

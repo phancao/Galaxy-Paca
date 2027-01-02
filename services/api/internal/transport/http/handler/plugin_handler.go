@@ -855,6 +855,9 @@ func (h *PluginHandler) ProxyRequest(w http.ResponseWriter, r *http.Request) {
 		Headers:    headers,
 		Body:       bodyBytes,
 	}
+	if agentID, ok := middleware.AgentIDFromRequest(r); ok {
+		req.AgentID = agentID
+	}
 
 	// Attach request to context for HTTP host functions.
 	reqCtx := pluginrt.WithPluginRequest(r.Context(), req)
