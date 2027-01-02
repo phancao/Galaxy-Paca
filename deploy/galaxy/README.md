@@ -111,7 +111,7 @@ docker compose <các tệp -f như lúc up> run --rm --no-deps -v <thư mục>:/
 - `<tenant>.undo.sql`: trả lại như cũ bằng `psql -v ON_ERROR_STOP=1 -f`, trên CSDL của đúng tenant ấy. Tệp chứa mã băm cũ, giữ kín như mật khẩu. Tài khoản đã nối hay gỡ nối sau lúc đổi thì lệnh trong tệp không làm gì.
 - Hai tệp thuộc root và chỉ root đọc được, vì lệnh chạy bằng root trong container.
 - Hai tệp được ghi xong rồi tài khoản mới đổi. Đã có tệp cùng tên thì lệnh dừng, không đổi gì.
-- Mọi phiên đăng nhập Paca đang mở của đúng tài khoản ấy bị ngắt ngay sau khi đổi, kể cả khi tài khoản đã nối và không còn mật khẩu để bỏ. Tài khoản khác và tenant khác không bị ảnh hưởng. Khoá API của tài khoản vẫn dùng được; cần thì thu hồi riêng.
+- Mọi phiên đăng nhập Paca đang mở của đúng tài khoản ấy bị ngắt ngay sau khi đổi, kể cả khi tài khoản đã nối và không còn mật khẩu để bỏ. Tài khoản khác và tenant khác không bị ảnh hưởng. Lệnh này không thu hồi khoá API: dòng `active API keys` ở bản xem trước đếm khoá còn hiệu lực của tài khoản ấy, cần thì thu hồi riêng.
 - Lệnh in `sessions ended` mới là xong. Báo lỗi `THE SESSIONS WERE NOT ENDED` thì chạy lại với thư mục khác. Lượt sau lại đổi mật khẩu: chỉ dùng `.password` của lượt cuối, còn muốn trả lại như ban đầu thì dùng `.undo.sql` của lượt đầu.
 - `.undo.sql` không ngắt phiên nào.
 

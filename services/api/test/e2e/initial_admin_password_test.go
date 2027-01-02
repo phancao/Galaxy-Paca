@@ -156,6 +156,17 @@ func TestE2EFirstAdministratorPasswords(t *testing.T) {
 	})
 
 	t.Run("the preview only counts", func(t *testing.T) {
+		// Two of beta's administrator's keys are active, and one of another account.
+		app.exec(t, "beta", `
+			INSERT INTO api_keys (user_id, name, key_prefix, key_hash, expires_at, revoked_at)
+			SELECT u.id, 'key', 'prefix', gen_random_uuid()::text, k.expires_at, k.revoked_at
+			FROM users u, (VALUES
+				(true, NULL::timestamptz, NULL::timestamptz),
+				(true, now() + interval '1 hour', NULL),
+				(true, now() - interval '1 hour', NULL),
+				(true, NULL, now()),
+				(false, NULL, NULL)) AS k(own, expires_at, revoked_at)
+			WHERE (u.username = $1) = k.own`, firstAdminName)
 		before := map[string]string{}
 		for _, tenant := range tenants {
 			before[tenant] = app.usersTable(t, tenant)
@@ -177,6 +188,9 @@ func TestE2EFirstAdministratorPasswords(t *testing.T) {
 			"not linked, gets a new password 1":    3,
 			"linked, stored password is dropped 0": 3,
 			"password is ADMIN_PASSWORD 1":         1,
+
+			"active API keys, not revoked by this 2": 1,
+			"active API keys, not revoked by this 0": 2,
 		} {
 			n := 0
 			for got := range strings.Lines(out.String()) {

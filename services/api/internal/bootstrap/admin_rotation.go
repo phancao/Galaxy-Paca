@@ -67,9 +67,15 @@ func previewAdminRotation(ctx context.Context, cfg *config.Config, out io.Writer
 		tenant := database.TenantKey(tc.Code)
 		_, _ = fmt.Fprintf(out, "tenant %q\n", tenant)
 		var a firstAdmin
+		keys := 0 // what apikeydom.APIKey.IsActive accepts
 		if err := readTenant(ctx, tc, func(tx *sql.Tx) (err error) {
-			a, err = findFirstAdmin(ctx, tx, cfg.Admin.Username, "")
-			return err
+			if a, err = findFirstAdmin(ctx, tx, cfg.Admin.Username, ""); err != nil {
+				return err
+			}
+			return tx.QueryRowContext(ctx, `
+				SELECT count(*) FROM public.api_keys
+				WHERE user_id = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`, a.id).
+				Scan(&keys)
 		}); err != nil {
 			errs = append(errs, fmt.Errorf("tenant %q: %w", tenant, err))
 			continue
@@ -92,6 +98,7 @@ func previewAdminRotation(ctx context.Context, cfg *config.Config, out io.Writer
 			}
 			_, _ = fmt.Fprintf(out, "  %-37s %d\n", line.label, n)
 		}
+		_, _ = fmt.Fprintf(out, "  %-37s %d\n", "active API keys, not revoked by this", keys)
 	}
 	return errors.Join(errs...)
 }
