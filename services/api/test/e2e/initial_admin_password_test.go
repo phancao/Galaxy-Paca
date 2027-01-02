@@ -90,7 +90,7 @@ func readPrivateFile(t *testing.T, path string) string {
 }
 
 func TestE2EFirstAdministratorPasswords(t *testing.T) {
-	app, cfg := prepareMultiTenantApp(t, map[string]string{"ADMIN_USERNAME": firstAdminName, "ADMIN_PASSWORD": configuredPassword})
+	app, cfg := prepareMultiTenantApp(t, withVortexSignIn, map[string]string{"ADMIN_USERNAME": firstAdminName, "ADMIN_PASSWORD": configuredPassword})
 	var made []string
 	cfg.Admin.NewPassword = func() string {
 		made = append(made, rand.Text())
@@ -140,14 +140,13 @@ func TestE2EFirstAdministratorPasswords(t *testing.T) {
 		}
 	})
 
-	// As on a system from before this rule. That a start leaves it alone is
-	// checked next: only the command replaces a password.
+	// Only the command replaces a password, also one that equals the setting.
 	old, err := bcrypt.GenerateFromPassword([]byte(configuredPassword), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
 	}
 	app.exec(t, "galaxy", `UPDATE users SET password_hash = $1 WHERE username = $2`, string(old), firstAdminName)
-	t.Run("a restart leaves the password of an older system", func(t *testing.T) {
+	t.Run("a restart leaves a password that equals the setting", func(t *testing.T) {
 		count := len(made)
 		bootQuietly(t, cfg)
 		if len(made) != count || !opens(app.firstAdminPassword(t, "galaxy"), configuredPassword) {
@@ -189,8 +188,8 @@ func TestE2EFirstAdministratorPasswords(t *testing.T) {
 			"linked, stored password is dropped 0": 3,
 			"password is ADMIN_PASSWORD 1":         1,
 
-			"active API keys, not revoked by this 2": 1,
-			"active API keys, not revoked by this 0": 2,
+			"active API keys, ask first if any 2": 1,
+			"active API keys, ask first if any 0": 2,
 		} {
 			n := 0
 			for got := range strings.Lines(out.String()) {
@@ -224,6 +223,9 @@ func TestE2EFirstAdministratorPasswords(t *testing.T) {
 		wantNoPassword(t, "the output", out.String())
 		if strings.Contains(out.String(), firstAdminName) {
 			t.Errorf("the output names the account: %s", out.String())
+		}
+		if !strings.Contains(out.String(), "2 API keys of the account are still active") {
+			t.Errorf("the output does not say which API keys are left:\n%s", out.String())
 		}
 		password := strings.TrimSpace(readPrivateFile(t, filepath.Join(dir, "beta.password")))
 		after := app.firstAdminPassword(t, "beta")

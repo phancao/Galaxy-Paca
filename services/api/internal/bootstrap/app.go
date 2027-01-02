@@ -312,7 +312,7 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	// the way in.
 	tokenManager := jwttoken.New(cfg.JWT.Secret, cfg.JWT.AccessTTL, cfg.JWT.RefreshTTL).
 		ForTenant(tc.Code).
-		WithSessionEndings(redisRepo.NewSessionEndings(redisClient))
+		WithPasswordVersions(pgRepo.NewUserRepository(db))
 	permissionStore := pgRepo.NewAuthzPermissionStore(db)
 	authorizer := authz.NewAuthorizer(permissionStore)
 
@@ -347,10 +347,10 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	if err := seedDefaultRoles(context.Background(), db, userRepo, globalRoleRepo, cfg.Admin.Username, log); err != nil {
 		return nil, fmt.Errorf("bootstrap: %w", err)
 	}
-	// Only a deployment that names no tenant gets the password its operator
-	// configured: one workspace, where that password is the way in.
+	// Without the Vortex sign-in, the password its operator configured is the way
+	// into the primary tenant.
 	firstPassword := cfg.Admin.NewPassword
-	if tc.Code == "" {
+	if !cfg.OIDC.Enabled() && tc.Code == cfg.Primary().Code {
 		firstPassword = func() string { return cfg.Admin.Password }
 	}
 	if err := seedAdmin(context.Background(), userRepo, globalRoleRepo, cfg.Admin.Username, firstPassword, log); err != nil {

@@ -23,7 +23,6 @@ import (
 
 	apikeydom "github.com/Paca-AI/api/internal/domain/apikey"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
-	jwttoken "github.com/Paca-AI/api/internal/platform/token"
 	pgRepo "github.com/Paca-AI/api/internal/repository/postgres"
 )
 
@@ -57,12 +56,7 @@ func (a *multiTenantApp) send(t *testing.T, method, path string, header http.Hea
 // session is a browser signed in to one tenant.
 func (a *multiTenantApp) session(t *testing.T, tenant string, id uuid.UUID) string {
 	t.Helper()
-	token, err := jwttoken.New(e2eJWTSecret, e2eAccessTTL, e2eRefreshTTL).ForTenant(tenant).
-		IssueRefreshWithTTL(id.String(), "person", userdom.RoleUser, uuid.NewString(), true, e2eRefreshTTL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return token
+	return vortexSession(t, a.base, tenant, id.String()).refresh
 }
 
 func (a *multiTenantApp) refresh(t *testing.T, token string) (int, string, string) {

@@ -112,6 +112,8 @@ func statusAndCodeFor(err error) (int, apierr.Code) {
 		return http.StatusForbidden, apierr.CodeNotMember
 	case errors.Is(err, domainauth.ErrMembershipUnavailable):
 		return http.StatusServiceUnavailable, apierr.CodeMembershipUnavailable
+	case errors.Is(err, domainauth.ErrSessionCheckUnavailable):
+		return http.StatusServiceUnavailable, apierr.CodeSessionCheckUnavailable
 	case errors.Is(err, userdom.ErrDeactivated):
 		return http.StatusForbidden, apierr.CodeUserDeactivated
 	case errors.Is(err, userdom.ErrIdentityManagedByDirectory):
@@ -427,7 +429,7 @@ func httpStatusForCode(code apierr.Code) int {
 		apierr.CodeNotMember,
 		apierr.CodeUserDeactivated:
 		return http.StatusForbidden
-	case apierr.CodeMembershipUnavailable:
+	case apierr.CodeMembershipUnavailable, apierr.CodeSessionCheckUnavailable:
 		return http.StatusServiceUnavailable
 	case apierr.CodeGlobalRoleNotFound:
 		return http.StatusNotFound

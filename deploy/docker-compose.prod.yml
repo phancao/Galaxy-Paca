@@ -189,7 +189,8 @@ services:
       # Set to false only when serving over plain HTTP (no TLS termination).
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required — set it in your .env file}
+      # Required without the Vortex sign-in: the API does not start without it.
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       # Object storage. Defaults to MinIO. Set STORAGE_PROVIDER=s3 for AWS S3.
       STORAGE_PROVIDER: ${STORAGE_PROVIDER:-minio}
       STORAGE_ENDPOINT: ${STORAGE_ENDPOINT:-minio:9000}

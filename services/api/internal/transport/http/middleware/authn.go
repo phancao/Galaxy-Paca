@@ -191,7 +191,7 @@ func applyAuthn(w http.ResponseWriter, r *http.Request, tm *jwttoken.Manager, ap
 	}
 
 	claims, err := tm.Admit(r.Context(), tokenStr)
-	if err != nil && !errors.Is(err, domainauth.ErrTokenInvalid) && !errors.Is(err, domainauth.ErrSessionInvalidated) {
+	if errors.Is(err, domainauth.ErrSessionCheckUnavailable) {
 		// Not "no", so not a 401: that would sign the browser out.
 		presenter.Error(w, r, err)
 		return r, false

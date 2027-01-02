@@ -6,19 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/Paca-AI/api/internal/config"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
-	"github.com/Paca-AI/api/internal/platform/cache"
 	"github.com/Paca-AI/api/internal/platform/database"
-	redisRepo "github.com/Paca-AI/api/internal/repository/redis"
 )
 
 // The first administrator of a tenant has a password of that tenant's own
@@ -59,6 +55,14 @@ func findFirstAdmin(ctx context.Context, tx *sql.Tx, username, lock string) (fir
 	return a, err
 }
 
+// activeAPIKeys counts what apikeydom.APIKey.IsActive accepts.
+func activeAPIKeys(ctx context.Context, tx *sql.Tx, userID string) (n int, err error) {
+	err = tx.QueryRowContext(ctx, `
+		SELECT count(*) FROM public.api_keys
+		WHERE user_id = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`, userID).Scan(&n)
+	return n, err
+}
+
 // previewAdminRotation writes, for every tenant, what rotateAdmin would do. It
 // only reads, and it writes numbers only, never a name or a password.
 func previewAdminRotation(ctx context.Context, cfg *config.Config, out io.Writer) error {
@@ -67,15 +71,13 @@ func previewAdminRotation(ctx context.Context, cfg *config.Config, out io.Writer
 		tenant := database.TenantKey(tc.Code)
 		_, _ = fmt.Fprintf(out, "tenant %q\n", tenant)
 		var a firstAdmin
-		keys := 0 // what apikeydom.APIKey.IsActive accepts
+		keys := 0
 		if err := readTenant(ctx, tc, func(tx *sql.Tx) (err error) {
 			if a, err = findFirstAdmin(ctx, tx, cfg.Admin.Username, ""); err != nil {
 				return err
 			}
-			return tx.QueryRowContext(ctx, `
-				SELECT count(*) FROM public.api_keys
-				WHERE user_id = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`, a.id).
-				Scan(&keys)
+			keys, err = activeAPIKeys(ctx, tx, a.id)
+			return err
 		}); err != nil {
 			errs = append(errs, fmt.Errorf("tenant %q: %w", tenant, err))
 			continue
@@ -98,7 +100,7 @@ func previewAdminRotation(ctx context.Context, cfg *config.Config, out io.Writer
 			}
 			_, _ = fmt.Fprintf(out, "  %-37s %d\n", line.label, n)
 		}
-		_, _ = fmt.Fprintf(out, "  %-37s %d\n", "active API keys, not revoked by this", keys)
+		_, _ = fmt.Fprintf(out, "  %-37s %d\n", "active API keys, ask first if any", keys)
 	}
 	return errors.Join(errs...)
 }
@@ -112,9 +114,8 @@ func previewAdminRotation(ctx context.Context, cfg *config.Config, out io.Writer
 // Both are on disk before the account changes, and neither overwrites a file:
 // the undo of an earlier run may be the only copy of what was stored then.
 //
-// Every session of the account is then ended. That comes after the change: the
-// other way round, someone could still sign in with the old password between
-// the two and stay.
+// The sessions begun with the stored password end with it, here and when it is
+// put back (migration 000038). API keys stay, and the output says how many.
 func rotateAdmin(ctx context.Context, cfg *config.Config, tenant, dir string, out io.Writer) error {
 	var tc config.TenantConfig
 	served := false
@@ -127,13 +128,6 @@ func rotateAdmin(ctx context.Context, cfg *config.Config, tenant, dir string, ou
 		return fmt.Errorf("this deployment does not serve tenant %q", tenant)
 	}
 
-	// Opened first, so that an unreachable Redis is found out before the change.
-	client, err := cache.NewClient(tc.RedisURL, slog.New(slog.DiscardHandler))
-	if err != nil {
-		return fmt.Errorf("tenant %q: nothing was changed: %w", tenant, err)
-	}
-	defer func() { _ = client.Close() }()
-
 	var written []string
 	write := func(suffix, content string) error {
 		path := filepath.Join(dir, tenant+suffix)
@@ -144,15 +138,22 @@ func rotateAdmin(ctx context.Context, cfg *config.Config, tenant, dir string, ou
 		return err
 	}
 
-	changed, dropped := 0, 0
-	var a firstAdmin
-	err = inTenant(ctx, tc, false, func(tx *sql.Tx) (err error) {
-		a, err = findFirstAdmin(ctx, tx, cfg.Admin.Username, "FOR UPDATE")
+	changed, dropped, keys := 0, 0, 0
+	err := inTenant(ctx, tc, false, func(tx *sql.Tx) error {
+		a, err := findFirstAdmin(ctx, tx, cfg.Admin.Username, "FOR UPDATE")
 		if err != nil {
+			return err
+		}
+		if keys, err = activeAPIKeys(ctx, tx, a.id); err != nil {
 			return err
 		}
 		if a.linked && a.hash == userdom.NoPassword {
 			return nil
+		}
+		// Without the column no session would end, so then nothing changes.
+		var version int64
+		if err := tx.QueryRowContext(ctx, `SELECT password_version FROM public.users WHERE id = $1`, a.id).Scan(&version); err != nil {
+			return fmt.Errorf("start this version of the application once, then run this again: %w", err)
 		}
 		if err := write(".undo.sql", undoRotation(tenant, a)); err != nil {
 			return err
@@ -200,17 +201,9 @@ func rotateAdmin(ctx context.Context, cfg *config.Config, tenant, dir string, ou
 		return fmt.Errorf("tenant %q: nothing was changed: %w", tenant, err)
 	}
 	_, _ = fmt.Fprintf(out, "tenant %q: new password=%d dropped=%d\n", tenant, changed, dropped)
-
-	ended := time.Now()
-	// No token outlives this. The minute is for a refresh already under way.
-	life := max(cfg.JWT.AccessTTL, cfg.JWT.RefreshTTL, cfg.JWT.RefreshSessionTTL) + time.Minute
-	if err := redisRepo.NewSessionEndings(client).EndSessions(ctx, a.id, ended, life); err != nil {
-		return fmt.Errorf("tenant %q: THE SESSIONS WERE NOT ENDED, the password change above is saved; keep its files and run again with another directory: %w", tenant, err)
+	if keys > 0 {
+		_, _ = fmt.Fprintf(out, "tenant %q: %d API keys of the account are still active; revoke them on its API keys page\n", tenant, keys)
 	}
-	// Sessions are told apart by the second, and one begun in this second counts
-	// as old. Whoever signs in after the command returns must not.
-	time.Sleep(time.Until(ended.Truncate(time.Second).Add(time.Second)))
-	_, _ = fmt.Fprintf(out, "tenant %q: sessions ended\n", tenant)
 	return nil
 }
 

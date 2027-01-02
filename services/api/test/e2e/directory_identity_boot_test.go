@@ -113,7 +113,7 @@ func bootApplication(t *testing.T, extra map[string]string) *e2eEnv {
 	if err != nil {
 		t.Fatalf("load config: %v", err)
 	}
-	// What a named tenant's admin gets instead of ADMIN_PASSWORD (SPA-19262).
+	// What an admin gets with the Vortex sign-in (SPA-19262).
 	cfg.Admin.NewPassword = func() string { return cfg.Admin.Password }
 	app, err := bootstrap.New(cfg)
 	if err != nil {

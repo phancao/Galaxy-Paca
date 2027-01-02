@@ -147,6 +147,7 @@ func TestStatusAndCodeFor_DomainAuthErrors(t *testing.T) {
 		{domainauth.ErrInvalidCredentials, http.StatusUnauthorized, apierr.CodeInvalidCredentials},
 		{domainauth.ErrTokenInvalid, http.StatusUnauthorized, apierr.CodeTokenInvalid},
 		{domainauth.ErrSessionInvalidated, http.StatusUnauthorized, apierr.CodeTokenInvalid},
+		{domainauth.ErrSessionCheckUnavailable, http.StatusServiceUnavailable, apierr.CodeSessionCheckUnavailable},
 	}
 
 	for _, tc := range cases {

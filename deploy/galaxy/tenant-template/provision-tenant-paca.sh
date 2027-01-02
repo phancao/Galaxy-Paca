@@ -103,7 +103,6 @@ sed \
 	-e "s|__PORTAL__|${PORTAL}|g" \
 	-e "s/__POSTGRES_PASSWORD__/$(gen_secret)/" \
 	-e "s/__JWT_SECRET__/$(gen_secret)/" \
-	-e "s/__ADMIN_PASSWORD__/$(gen_secret)/" \
 	-e "s/__ENCRYPTION_KEY__/$(gen_secret)/" \
 	-e "s/__STORAGE_SECRET_ACCESS_KEY__/$(gen_secret)/" \
 	-e "s/__AGENT_API_KEY__/$(gen_secret)/" \
@@ -157,8 +156,8 @@ Manual checklist (in order):
 
 Notes:
   - .env.tenant contains live secrets — never commit it, never paste it into
-    chat/tickets. ADMIN_PASSWORD opens nothing here: the
-    admin gets a random password (deploy/galaxy/README.md, SPA-19262).
+    chat/tickets. The first administrator's password is
+    random: see deploy/galaxy/README.md (SPA-19262).
   - Park the stack:    docker compose -p ${PROJECT} ... stop
   - Tear down (keeps volumes):  docker compose -p ${PROJECT} ... down
   - DANGER full wipe:  docker compose -p ${PROJECT} ... down -v

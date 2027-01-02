@@ -192,12 +192,11 @@ type ServerConfig struct {
 // AdminConfig holds the default administrator credentials seeded on first startup.
 type AdminConfig struct {
 	Username string
-	// Password (ADMIN_PASSWORD) is for a deployment that names no tenant, read
-	// when its one workspace is created (SPA-19262). No named tenant
-	// gets it, the primary included; the preview of RotateAdminCommand still
-	// tells which accounts have it from before.
+	// Password (ADMIN_PASSWORD) is for the primary tenant of a deployment
+	// without the Vortex sign-in, read when that tenant is created (SPA-19262).
+	// With the Vortex sign-in it may be empty.
 	Password string
-	// NewPassword makes a fresh random password: one for every named tenant that
+	// NewPassword makes a fresh random password: one for every other tenant that
 	// is created, and one each time an operator replaces a password.
 	NewPassword func() string
 }

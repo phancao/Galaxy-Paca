@@ -17,6 +17,10 @@ var (
 	// been explicitly revoked (e.g. due to detected token reuse or logout).
 	ErrSessionInvalidated = errors.New("session has been invalidated")
 
+	// ErrSessionCheckUnavailable is returned when it could not be found out
+	// whether a session has ended. It is not a refusal: the caller may try again.
+	ErrSessionCheckUnavailable = errors.New("session could not be checked, try again shortly")
+
 	// ErrNotMember is returned when Identity answered that the person is not an
 	// active member of this tenant (SPA-18987).
 	ErrNotMember = errors.New("not an active member of this workspace")

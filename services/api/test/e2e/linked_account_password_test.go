@@ -215,7 +215,7 @@ func TestE2EPasswordOfALinkedAccountCannotBeSet(t *testing.T) {
 	resp := login(env.ctx, t, adminClient, env.base, "pw-admin", "adminpass1")
 	adminToken := cookieValue(resp, "access_token")
 	_ = resp.Body.Close()
-	_, ownToken := apiKeyUserLogin(t, env, "pw-linked", localPassword)
+	seedUser(t, env, "pw-linked", localPassword, "Linked")
 	u, err := env.userRepo.FindByUsername(env.ctx, "pw-linked")
 	if err != nil {
 		t.Fatal(err)
@@ -223,6 +223,7 @@ func TestE2EPasswordOfALinkedAccountCannotBeSet(t *testing.T) {
 	if err := env.userRepo.SetOIDCIdentity(env.ctx, u.ID, "", "sub-pw-linked"); err != nil {
 		t.Fatal(err)
 	}
+	ownToken := vortexSession(t, env.base, "", u.ID.String()).access
 
 	for name, c := range map[string]struct {
 		token, path string

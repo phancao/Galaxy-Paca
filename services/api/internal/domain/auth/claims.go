@@ -1,7 +1,21 @@
 // Package auth holds JWT claims and the auth service contract.
 package auth
 
-import "github.com/golang-jwt/jwt/v5"
+import (
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+// SessionOrigin says how and when a session began. It stays the same through
+// every refresh.
+type SessionOrigin struct {
+	SignedInAt time.Time
+	// WithVortex: the session began with the Vortex sign-in, not a password.
+	WithVortex bool
+	// PasswordVersion is the version of the password it began with.
+	PasswordVersion int64
+}
 
 // Claims is the payload embedded in every JWT issued by the service.
 type Claims struct {
@@ -19,10 +33,13 @@ type Claims struct {
 	RememberMe bool `json:"rme"`
 	// SignedInAt is when the session began. Carried unchanged through every
 	// rotation of the refresh token, it bounds the whole session (SPA-18987).
-	// It also tells which sessions began before their account's were all ended
-	// (SPA-19262). Nil on tokens issued before it existed, and on those of a
-	// caller that names no session.
+	// Only refresh tokens have it; nil on those issued before it existed.
 	SignedInAt *jwt.NumericDate `json:"sia,omitempty"`
+	// PasswordVersion is that of the password the session began with, and the
+	// session ends when the account's changes (SPA-19262). A session that began
+	// WithVortex depends on no password. A token without either is at version 0.
+	PasswordVersion int64 `json:"pwv,omitempty"`
+	WithVortex      bool  `json:"vtx,omitempty"`
 	// MustChangePassword is true when the user is required to change their
 	// password before accessing any other endpoint (e.g. after admin creation
 	// or admin password reset).

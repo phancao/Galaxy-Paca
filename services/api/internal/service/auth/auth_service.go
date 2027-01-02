@@ -101,9 +101,6 @@ func New(users userdom.Repository, tokens *jwttoken.Manager, refreshStore Refres
 // refusal is that of a wrong password or an unknown name, in content and in
 // time: each does the work of one comparison.
 func (s *Service) Login(ctx context.Context, username, password string, rememberMe bool) (*domainauth.TokenPair, error) {
-	// The session counts from before the password is read. If the password is
-	// replaced meanwhile, this session is among those that are then ended.
-	signedInAt := time.Now()
 	u, err := s.users.FindByUsername(ctx, username)
 	if err != nil && !errors.Is(err, userdom.ErrNotFound) {
 		return nil, err
@@ -124,28 +121,29 @@ func (s *Service) Login(ctx context.Context, username, password string, remember
 		}
 	}
 
-	return s.issueSession(u, rememberMe, signedInAt)
+	// The version comes from the same read as the hash. If the password was replaced
+	// since, this session has already ended.
+	return s.issueSession(u, rememberMe, domainauth.SessionOrigin{SignedInAt: time.Now(), PasswordVersion: u.PasswordVersion})
 }
 
 // IssueSession mints a fresh token pair (a new session family) for a user
-// whose identity has already been established by the caller — the password
-// path above or a verified OIDC SSO login (ADR-038).  It must never be called
-// with an unauthenticated user.
+// whose identity a verified OIDC SSO login has already established (ADR-038).
+// It must never be called with an unauthenticated user.
 func (s *Service) IssueSession(_ context.Context, u *userdom.User, rememberMe bool) (*domainauth.TokenPair, error) {
-	return s.issueSession(u, rememberMe, time.Now())
+	return s.issueSession(u, rememberMe, domainauth.SessionOrigin{SignedInAt: time.Now(), WithVortex: true})
 }
 
-func (s *Service) issueSession(u *userdom.User, rememberMe bool, signedInAt time.Time) (*domainauth.TokenPair, error) {
+func (s *Service) issueSession(u *userdom.User, rememberMe bool, origin domainauth.SessionOrigin) (*domainauth.TokenPair, error) {
 	familyID := uuid.NewString()
 	sub := u.ID.String()
 
-	refreshTTL := s.sessionTTL(rememberMe, signedInAt)
+	refreshTTL := s.sessionTTL(rememberMe, origin.SignedInAt)
 
-	access, err := s.tokens.IssueAccessSince(signedInAt, sub, u.Username, u.Role, familyID, u.MustChangePassword)
+	access, err := s.tokens.IssueAccessSince(origin, sub, u.Username, u.Role, familyID, u.MustChangePassword)
 	if err != nil {
 		return nil, err
 	}
-	refresh, err := s.tokens.IssueRefreshSince(signedInAt, sub, u.Username, u.Role, familyID, rememberMe, refreshTTL)
+	refresh, err := s.tokens.IssueRefreshSince(origin, sub, u.Username, u.Role, familyID, rememberMe, refreshTTL)
 	if err != nil {
 		return nil, err
 	}
@@ -217,14 +215,15 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*domainauth
 		return nil, domainauth.ErrSessionInvalidated
 	}
 
+	origin := domainauth.SessionOrigin{SignedInAt: signedInAt, WithVortex: claims.WithVortex, PasswordVersion: claims.PasswordVersion}
 	// Issue a rotated token pair preserving the same session family, sign-in
 	// time and remember-me preference. MustChangePassword comes from the account
 	// read above, so an admin's password reset shows in the very next refresh.
-	access, err := s.tokens.IssueAccessSince(signedInAt, claims.Subject, claims.Username, claims.Role, claims.FamilyID, u.MustChangePassword)
+	access, err := s.tokens.IssueAccessSince(origin, claims.Subject, claims.Username, claims.Role, claims.FamilyID, u.MustChangePassword)
 	if err != nil {
 		return nil, err
 	}
-	refresh, err := s.tokens.IssueRefreshSince(signedInAt, claims.Subject, claims.Username, claims.Role, claims.FamilyID, claims.RememberMe, refreshTTL)
+	refresh, err := s.tokens.IssueRefreshSince(origin, claims.Subject, claims.Username, claims.Role, claims.FamilyID, claims.RememberMe, refreshTTL)
 	if err != nil {
 		return nil, err
 	}

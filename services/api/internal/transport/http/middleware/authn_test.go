@@ -114,16 +114,16 @@ func TestAuthn_ValidAccessTokenInHeader(t *testing.T) {
 	}
 }
 
-type brokenEndings struct{}
+type brokenVersions struct{}
 
-func (brokenEndings) SessionsEndedAt(context.Context, string) (time.Time, error) {
-	return time.Time{}, errors.New("redis is down")
+func (brokenVersions) PasswordVersion(context.Context, string) (int64, error) {
+	return 0, errors.New("the database is down")
 }
 
-// SPA-19262: if it cannot be found out whether the session was ended, the token
+// SPA-19262: if it cannot be found out whether the session has ended, the token
 // is not accepted, and not called invalid either: a 401 signs the browser out.
-func TestAuthn_SessionEndingUnknown(t *testing.T) {
-	tm := newTestTokenManager().WithSessionEndings(brokenEndings{})
+func TestAuthn_SessionCheckUnavailable(t *testing.T) {
+	tm := newTestTokenManager().WithPasswordVersions(brokenVersions{})
 	at, err := tm.IssueAccess("user-id", "alice", "USER", "fam", false)
 	if err != nil {
 		t.Fatalf("issue access token: %v", err)
@@ -135,7 +135,7 @@ func TestAuthn_SessionEndingUnknown(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+at)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		if w.Code != http.StatusInternalServerError {
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "AUTH_SESSION_CHECK_UNAVAILABLE") {
 			t.Errorf("%s: got %d (%s)", name, w.Code, w.Body.String())
 		}
 	}

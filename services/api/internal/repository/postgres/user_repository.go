@@ -35,6 +35,7 @@ type userReadRow struct {
 	ID                 string     `db:"id"`
 	Username           string     `db:"username"`
 	PasswordHash       string     `db:"password_hash"`
+	PasswordVersion    int64      `db:"password_version"`
 	FullName           string     `db:"full_name"`
 	RoleID             string     `db:"role_id"`
 	RoleName           string     `db:"role_name"`
@@ -53,7 +54,7 @@ type userReadRow struct {
 
 // userReadCols and userReadJoin are shared by all read queries.
 const (
-	userReadCols = `users.id, users.username, users.password_hash, users.full_name, users.role_id, users.must_change_password, users.created_at, users.updated_at, users.deleted_at, users.email, users.oidc_sub, users.is_service, users.deactivation_reason, gr.name AS role_name`
+	userReadCols = `users.id, users.username, users.password_hash, users.password_version, users.full_name, users.role_id, users.must_change_password, users.created_at, users.updated_at, users.deleted_at, users.email, users.oidc_sub, users.is_service, users.deactivation_reason, gr.name AS role_name`
 	userReadJoin = `JOIN global_roles gr ON gr.id = users.role_id`
 )
 
@@ -118,6 +119,22 @@ func (r *UserRepository) FindByID(ctx context.Context, id uuid.UUID) (*userdom.U
 		return nil, fmt.Errorf("user repo: find by id: %w", err)
 	}
 	return rowToEntity(&row), nil
+}
+
+// PasswordVersion returns the password version of an account, open or closed. An
+// account that does not exist is at 0, like one whose password never changed:
+// saying that it does not exist is left to whoever reads it.
+func (r *UserRepository) PasswordVersion(ctx context.Context, subject string) (int64, error) {
+	id, err := uuid.Parse(subject)
+	if err != nil {
+		return 0, nil //nolint:nilerr // names no account
+	}
+	var version int64
+	err = r.db.GetContext(ctx, &version, `SELECT password_version FROM users WHERE id = $1`, id.String())
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("user repo: password version: %w", err)
+	}
+	return version, nil
 }
 
 // FindByUsername returns the user with the given username, or userdom.ErrNotFound.
@@ -230,6 +247,7 @@ func rowToEntity(row *userReadRow) *userdom.User {
 		ID:                 id,
 		Username:           row.Username,
 		PasswordHash:       row.PasswordHash,
+		PasswordVersion:    row.PasswordVersion,
 		FullName:           row.FullName,
 		RoleID:             roleID,
 		Role:               row.RoleName,

@@ -69,29 +69,22 @@ từ ngày 0, trước cả lần SSO đầu tiên. JIT login giữ nguyên: fin
 
 ## Mật khẩu riêng của Paca (SPA-19168)
 
-- Tài khoản đã nối đăng nhập Vortex thì không có mật khẩu riêng. Lúc nối lần đầu, mật khẩu cũ bị bỏ ngay trong câu ghi ấy; đặt lại hay đổi mật khẩu bị từ chối. Đăng nhập bằng mật khẩu vào tài khoản đã nối luôn bị từ chối, giống hệt lúc sai tên hoặc mật khẩu.
-- Tài khoản có mật khẩu mà chưa nối phải có chủ rõ ràng: nối vào đăng nhập Vortex, hoặc là tài khoản dịch vụ và chỉ dùng khoá API.
-- Chưa xong hai điều trên thì không đặt `AUTH_LOCAL_LOGIN_ENABLED=true` ở cửa ra ngoài, kể cả tạm thời.
+- Tài khoản đã nối đăng nhập Vortex thì không có mật khẩu riêng. Lúc nối lần đầu, mật khẩu bị bỏ ngay trong câu ghi ấy; đặt lại hay đổi mật khẩu bị từ chối. Đăng nhập bằng mật khẩu vào tài khoản đã nối luôn bị từ chối, giống hệt lúc sai tên hoặc mật khẩu.
+- Tài khoản có mật khẩu mà không nối phải có chủ rõ ràng.
+- Cửa mật khẩu (`AUTH_LOCAL_LOGIN_ENABLED`) không mở ra ngoài.
+- Mật khẩu được thay hay bị bỏ thì mọi phiên đăng nhập bằng mật khẩu ấy hết ngay, kể cả đường làm mới. Phiên đăng nhập Vortex không bị ảnh hưởng.
 
-Xem trước dữ liệu cũ, chỉ đọc và chỉ in số đếm của từng tenant:
+Đếm tài khoản theo loại ở từng tenant, chỉ đọc và chỉ in số:
 
 ```bash
 docker compose <các tệp -f như lúc up> run --rm --no-deps --entrypoint /app/api api accounts check
 ```
 
-- `linked, password still stored`: số còn phải bỏ. Gồm cả tài khoản do lần đăng nhập đầu tự tạo trước bản này; chúng giữ mã băm của một chuỗi ngẫu nhiên không ai biết, không phân biệt được với mật khẩu thật.
-- `not linked, administrator, password`: phải đúng một tài khoản đang mở, là tài khoản quản trị khẩn cấp.
-
-Nâng cấp không tự bỏ mật khẩu cũ. Việc ấy không lấy lại được nên làm riêng, có sao lưu.
-
 ### Tài khoản quản trị ban đầu (SPA-19262)
 
-Mỗi tenant có một mật khẩu quản trị ban đầu riêng:
-
-- Mỗi tenant, kể cả tenant chính, được sinh một mật khẩu ngẫu nhiên lúc tạo. Chỉ mã băm được lưu; không in ra nhật ký, không ghi ra tệp. Cần một mật khẩu dùng được thì chạy lệnh đổi bên dưới.
-- `ADMIN_PASSWORD` không mở được tenant nào có tên. Nó chỉ dùng cho bản cài không đặt tên tenant (`OIDC_TENANT`, `PACA_TENANTS` đều trống), lúc khởi động lần đầu.
-- Khởi động lại không đổi mật khẩu đã có.
-- Tài khoản đã nối đăng nhập Vortex thì không có mật khẩu.
+- Mỗi tenant được sinh một mật khẩu ngẫu nhiên lúc tạo. Chỉ mã băm được lưu; không in ra nhật ký, không ghi ra tệp. Cần một mật khẩu dùng được thì chạy lệnh đổi bên dưới.
+- `ADMIN_PASSWORD` chỉ dùng cho bản cài không bật đăng nhập Vortex (`OIDC_ISSUER` để trống). Bật rồi thì không cần đặt.
+- Khởi động lại giữ nguyên mật khẩu đã có.
 
 Xem trước, chỉ đọc và chỉ in số của từng tenant:
 
@@ -99,23 +92,18 @@ Xem trước, chỉ đọc và chỉ in số của từng tenant:
 docker compose <các tệp -f như lúc up> run --rm --no-deps --entrypoint /app/api api accounts rotate-admin
 ```
 
-`password is ADMIN_PASSWORD` so với giá trị đang đặt trong env: bằng 0 chưa chắc là mật khẩu riêng, nếu env đã đổi sau khi tạo tenant.
+`active API keys` là số khoá API còn hiệu lực của tài khoản. Khác 0 thì dừng và hỏi trước khi đổi: lệnh không thu hồi khoá.
 
-Đổi thật, mỗi lần một tenant, sau khi đã sao lưu CSDL và được duyệt. Thư mục nhận tệp phải có sẵn, chỉ người vận hành đọc được:
+Đổi, mỗi lần một tenant, sau khi đã sao lưu CSDL và được duyệt. Thư mục nhận tệp phải có sẵn, chỉ người vận hành đọc được:
 
 ```bash
 docker compose <các tệp -f như lúc up> run --rm --no-deps -v <thư mục>:/out --entrypoint /app/api api accounts rotate-admin --apply <tenant> /out
 ```
 
 - `<tenant>.password`: mật khẩu mới. Cất vào kho bí mật rồi xoá tệp. Tài khoản đã nối thì không có tệp này, mật khẩu đang lưu bị bỏ.
-- `<tenant>.undo.sql`: trả lại như cũ bằng `psql -v ON_ERROR_STOP=1 -f`, trên CSDL của đúng tenant ấy. Tệp chứa mã băm cũ, giữ kín như mật khẩu. Tài khoản đã nối hay gỡ nối sau lúc đổi thì lệnh trong tệp không làm gì.
+- `<tenant>.undo.sql`: trả lại như cũ bằng `psql -v ON_ERROR_STOP=1 -f`, trên CSDL của đúng tenant ấy. Giữ kín tệp này như mật khẩu. Tài khoản đã nối hay gỡ nối sau lúc đổi thì lệnh trong tệp không làm gì. Trả lại cũng là thay mật khẩu: không phiên nào đã hết được dùng lại.
 - Hai tệp thuộc root và chỉ root đọc được, vì lệnh chạy bằng root trong container.
 - Hai tệp được ghi xong rồi tài khoản mới đổi. Đã có tệp cùng tên thì lệnh dừng, không đổi gì.
-- Mọi phiên đăng nhập Paca đang mở của đúng tài khoản ấy bị ngắt ngay sau khi đổi, kể cả khi tài khoản đã nối và không còn mật khẩu để bỏ. Tài khoản khác và tenant khác không bị ảnh hưởng. Lệnh này không thu hồi khoá API: dòng `active API keys` ở bản xem trước đếm khoá còn hiệu lực của tài khoản ấy, cần thì thu hồi riêng.
-- Lệnh in `sessions ended` mới là xong. Báo lỗi `THE SESSIONS WERE NOT ENDED` thì chạy lại với thư mục khác. Lượt sau lại đổi mật khẩu: chỉ dùng `.password` của lượt cuối, còn muốn trả lại như ban đầu thì dùng `.undo.sql` của lượt đầu.
-- `.undo.sql` không ngắt phiên nào.
-
-Đổi xong mọi tenant thì đặt `ADMIN_PASSWORD` thành một giá trị ngẫu nhiên khác, không dùng ở đâu.
 
 ## Plugins
 

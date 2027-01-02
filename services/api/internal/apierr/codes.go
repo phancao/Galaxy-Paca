@@ -31,6 +31,9 @@ const (
 	// CodeMembershipUnavailable means Vortex could not say whether the person
 	// is a member. The credential is still good: try again.
 	CodeMembershipUnavailable Code = "AUTH_MEMBERSHIP_UNAVAILABLE"
+	// CodeSessionCheckUnavailable means it could not be found out whether the
+	// session has ended. The credential is still good: try again.
+	CodeSessionCheckUnavailable Code = "AUTH_SESSION_CHECK_UNAVAILABLE"
 
 	// CodeUserDeactivated represents an account that only an administrator can
 	// reopen.

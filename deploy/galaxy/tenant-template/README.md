@@ -61,7 +61,7 @@ The script:
    `env.tenant.template`:
    - `__TENANT__` / `__DOMAIN__` placeholders replaced;
    - fresh `openssl rand -hex 32` for every secret (Postgres, JWT,
-     `ADMIN_PASSWORD`, 64-hex `ENCRYPTION_KEY`, MinIO, agent pre-shared keys —
+     64-hex `ENCRYPTION_KEY`, MinIO, agent pre-shared keys —
      each one distinct);
    - `COMPOSE_PROJECT_NAME=paca-<tenant>`,
      `GATEWAY_NETWORK_ALIAS=paca-<tenant>-gateway`,

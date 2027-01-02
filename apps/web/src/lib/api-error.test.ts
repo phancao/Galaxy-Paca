@@ -49,6 +49,9 @@ describe("isMembershipUnavailable", () => {
 		expect(
 			isMembershipUnavailable(failure(503, "AUTH_MEMBERSHIP_UNAVAILABLE")),
 		).toBe(true);
+		expect(
+			isMembershipUnavailable(failure(503, "AUTH_SESSION_CHECK_UNAVAILABLE")),
+		).toBe(true);
 		expect(isMembershipUnavailable(failure(401, "AUTH_TOKEN_INVALID"))).toBe(
 			false,
 		);

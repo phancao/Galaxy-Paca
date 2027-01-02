@@ -111,13 +111,12 @@ func seedProjectOwner(t *testing.T, env *e2eEnv, username string) ownerClient {
 		t.Fatalf("create role: %v", err)
 	}
 	assignGlobalRolesByName(t, env, username, roleName)
-	client, token := projectAdminLogin(t, env, username, password)
-	// The Wiki is only called for people it can be told about. Linked after the
-	// sign-in, because a linked account has no password (SPA-19168).
+	// The Wiki is only called for people it can be told about.
 	if err := env.userRepo.SetOIDCIdentity(env.ctx, person.ID, username+"@example.test", "sub-"+username); err != nil {
 		t.Fatalf("link %s to Identity: %v", username, err)
 	}
-	return ownerClient{env: env, client: client, token: token}
+	token := vortexSession(t, env.base, "", person.ID.String()).access
+	return ownerClient{env: env, client: &http.Client{Timeout: 30 * time.Second}, token: token}
 }
 
 // seedProjectObjects creates a project owned by o with one of every object a
