@@ -104,6 +104,8 @@ type tenantApp struct {
 	notificationConsumer *worker.NotificationConsumer
 	pluginEventConsumer  *worker.PluginEventConsumer
 	workflowConsumer     *worker.WorkflowConsumer
+	// plugins gives the web parts of this tenant's plugins (plugin_web.go).
+	plugins pluginWebFiles
 }
 
 // New builds one dependency graph per configured tenant and puts a single
@@ -679,6 +681,7 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 		activityConsumer:     activityConsumer,
 		notificationConsumer: notificationConsumer,
 		pluginEventConsumer:  pluginEventConsumer,
+		plugins:              pluginRuntime,
 		workflowConsumer:     workflowConsumer,
 	}, nil
 }

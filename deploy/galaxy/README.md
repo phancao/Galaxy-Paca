@@ -92,6 +92,8 @@ docker compose <các tệp -f như lúc up> run --rm --no-deps --entrypoint /app
 
 Kết quả in mã băm của tệp trên máy chủ, mã đã ghi, mã đã ghim và plugin có được nạp không. Hai bên lệch thì đừng ghim theo máy chủ: cài lại bản dựng từ kho bằng `install-prod.sh` ngay trên bản đang chạy, rồi xem trước lại. Lần đầu thường lệch vì cách dựng đã đổi. Bản đang chạy chưa ghi mã băm nên vẫn cần ghim; sau khi hạ, cài lại một lần thì mã băm vào CSDL và bỏ ghim được. Lùi về bản cũ không cần làm gì thêm: bản cũ bỏ qua cột mới.
 
+**Phần web do api phục vụ (SPA-19088).** Cổng `paca-edge` chuyển `/plugins/*` sang api và không còn đọc volume `frontend_plugins`. Hạ **api trước, `paca-edge` sau**; lùi thì ngược lại. Làm sai thứ tự thì giao diện của plugin báo 404 cho tới khi đủ hai phần.
+
 Api và MCP server của Paca phải cùng bản: MCP server mới không nạp công cụ của plugin từ api cũ.
 
 **Không dùng vai chủ trong schema của plugin.** Khi đăng nhập CSDL bằng vai chủ, không gọi hàm, không đọc view trong các schema `plugin_data_*`.

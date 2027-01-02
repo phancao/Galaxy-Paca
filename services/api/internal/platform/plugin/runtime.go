@@ -121,6 +121,7 @@ type Runtime struct {
 type FilesStatus struct {
 	Err    error
 	Hashes plugindom.FileHashes
+	web    map[string][]byte
 }
 
 // Keep fetch response cap aligned with existing plugin artifact per-file limit.
@@ -177,12 +178,26 @@ func (r *Runtime) FilesStatus(ctx context.Context, p plugindom.Plugin) FilesStat
 	return status
 }
 
+// WebFile returns one file of the plugin's web part and its SHA-256: the bytes
+// that were checked when the plugin was loaded, whatever the store holds now.
+// A plugin that is off or not verified has none.
+func (r *Runtime) WebFile(pluginName, file string) (data []byte, sha256 string, found bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	status := r.files[pluginName]
+	if status.Err != nil {
+		return nil, "", false
+	}
+	data, found = status.web[file]
+	return data, status.Hashes[plugindom.FileFrontendPrefix+file], found
+}
+
 // verifiedFiles is Store.Verified, remembering the outcome for FilesStatus.
 func (r *Runtime) verifiedFiles(ctx context.Context, p plugindom.Plugin) (*Package, error) {
 	pkg, err := r.store.Verified(ctx, p)
 	status := FilesStatus{Err: err}
 	if err == nil {
-		status.Hashes = pkg.Hashes
+		status.Hashes, status.web = pkg.Hashes, pkg.Web
 	}
 	r.mu.Lock()
 	r.files[p.Name] = status
