@@ -90,11 +90,11 @@ cd deploy/galaxy/plugins/com.galaxy.analytics && ./build.sh && ./package.sh <th�
 docker compose <các tệp -f như lúc up> run --rm --no-deps --entrypoint /app/api api plugins check
 ```
 
-Kết quả in mã băm của tệp trên máy chủ, mã đã ghi, mã đã ghim và plugin có được nạp không. Hai bên lệch thì đừng ghim theo máy chủ: cài lại bản dựng từ kho bằng `install-prod.sh`. Cài lại bằng bản mới thì mã băm vào CSDL, bỏ ghim được. Lùi về bản cũ không cần làm gì thêm: bản cũ bỏ qua cột mới.
+Kết quả in mã băm của tệp trên máy chủ, mã đã ghi, mã đã ghim và plugin có được nạp không. Hai bên lệch thì đừng ghim theo máy chủ: cài lại bản dựng từ kho bằng `install-prod.sh` ngay trên bản đang chạy, rồi xem trước lại. Lần đầu thường lệch vì cách dựng đã đổi. Bản đang chạy chưa ghi mã băm nên vẫn cần ghim; sau khi hạ, cài lại một lần thì mã băm vào CSDL và bỏ ghim được. Lùi về bản cũ không cần làm gì thêm: bản cũ bỏ qua cột mới.
 
 Api và MCP server của Paca phải cùng bản: MCP server mới không nạp công cụ của plugin từ api cũ.
 
-**Không dùng vai chủ trong schema của plugin.** Khi đăng nhập CSDL bằng vai chủ, không gọi hàm, không đọc view trong các schema `plugin_data_*`: mã trong đó do plugin viết và sẽ chạy bằng quyền của người gọi.
+**Không dùng vai chủ trong schema của plugin.** Khi đăng nhập CSDL bằng vai chủ, không gọi hàm, không đọc view trong các schema `plugin_data_*`.
 
 **Dữ liệu của plugin.** Mỗi plugin có một vai CSDL riêng trong từng DB tenant, chỉ thấy schema của chính nó. Vai do kết nối chủ của api tạo lúc khởi động; vai thường ngày (`DB_APP_ROLE`) không được thêm quyền. Thiếu `DB_APP_ROLE` thì không plugin nào được nạp.
 

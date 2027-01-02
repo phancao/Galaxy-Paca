@@ -36,15 +36,42 @@ docker inspect "$API_CONTAINER" >/dev/null 2>&1 || fail "container $API_CONTAINE
 
 # ── 1. Stage the two store layouts ───────────────────────────────────────────
 STAGE=$(mktemp -d)
-trap 'rm -rf "$STAGE"' EXIT
+PREVIOUS=$(mktemp -d)
+REPLACING=""
+# Unless the api accepted the new files, the previous ones go back.
+finish() {
+  local status=$? store
+  if [[ -n "$REPLACING" ]]; then
+    for store in plugins plugins-frontend; do
+      docker exec -u 0 "$API_CONTAINER" rm -rf "/$store/$PLUGIN_ID" || true
+      [[ ! -d "$PREVIOUS/$store" ]] \
+        || docker cp "$PREVIOUS/$store" "$API_CONTAINER:/$store/$PLUGIN_ID" \
+        || { echo "FAIL: could not put /$store/$PLUGIN_ID back; its files are in $PREVIOUS" >&2; exit 1; }
+    done
+    echo "the previous files of $PLUGIN_ID are back in place" >&2
+  fi
+  rm -rf "$STAGE" "$PREVIOUS"
+  exit "$status"
+}
+trap finish EXIT
 ./package.sh "$STAGE"
 
 # The hashes of what was built here; the api loads the plugin only with these files.
 FILES=$(../../../../scripts/plugin-files-sha256.sh --json "$STAGE/backend/$PLUGIN_ID" "$STAGE/frontend/$PLUGIN_ID" -)
 
 # ── 2. Copy into the volumes via the api container ───────────────────────────
+LIST=$(curl -fsS -H "X-API-Key: $API_KEY" "$API_URL/api/v1/plugins") \
+  || fail "GET $API_URL/api/v1/plugins failed (API key? gateway?)"
+UUID=$(echo "$LIST" | jq -r --arg n "$PLUGIN_ID" '.data.plugins[] | select(.name == $n) | .id' | head -n1)
+for store in plugins plugins-frontend; do
+  if docker exec -u 0 "$API_CONTAINER" test -d "/$store/$PLUGIN_ID"; then
+    docker cp "$API_CONTAINER:/$store/$PLUGIN_ID" "$PREVIOUS/$store"
+  fi
+done
+
 # Files of an earlier build have to go: the api does not load a plugin with files
 # that are not in the list.
+REPLACING=1
 docker exec -u 0 "$API_CONTAINER" rm -rf "/plugins-frontend/$PLUGIN_ID" "/plugins/$PLUGIN_ID" \
   || fail "could not remove the previous files of $PLUGIN_ID"
 docker cp "$STAGE/backend/$PLUGIN_ID"  "$API_CONTAINER:/plugins/"
@@ -52,9 +79,6 @@ docker cp "$STAGE/frontend/$PLUGIN_ID" "$API_CONTAINER:/plugins-frontend/"
 ok "stores populated: /plugins/$PLUGIN_ID + /plugins-frontend/$PLUGIN_ID"
 
 # ── 3. Register (or update) via the admin API ────────────────────────────────
-LIST=$(curl -fsS -H "X-API-Key: $API_KEY" "$API_URL/api/v1/plugins") \
-  || fail "GET $API_URL/api/v1/plugins failed (API key? gateway?)"
-UUID=$(echo "$LIST" | jq -r --arg n "$PLUGIN_ID" '.data.plugins[] | select(.name == $n) | .id' | head -n1)
 MANIFEST=$(cat plugin.json)
 
 RESP=$(mktemp)
@@ -74,6 +98,7 @@ else
   [[ "$HTTP" == "201" ]] || { cat "$RESP"; rm -f "$RESP"; fail "install failed (HTTP $HTTP)"; }
 fi
 rm -f "$RESP"
+REPLACING=""
 ok "plugin registered and enabled"
 
 # ── 4. Verify ────────────────────────────────────────────────────────────────

@@ -324,7 +324,7 @@ Otherwise no migration runs and nothing is loaded. The log names the plugin, `GE
 
 A plugin registered before hashes were recorded needs one from the platform, in `PLUGINS_FILES_SHA256` (`name=sha256,…`, from `scripts/plugin-files-sha256.sh --digest` on a build of its source). `api plugins check` lists, for every tenant, each plugin with both sides and whether it would be loaded; it only reads.
 
-The MCP server checks the module it imports against the recorded hash. The browser does not: the web part is checked when the API loads the plugin, and a file changed on the server after that is served until the next check.
+The MCP server checks the module it imports against the recorded hash. The web part is checked when the API loads the plugin.
 
 ### Outbound Hosts
 
