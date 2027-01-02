@@ -33,8 +33,8 @@ type StoreConfig struct {
 	// WASMDir is the root directory for local WASM files.
 	// Only used when Store == "local".
 	WASMDir string
-	// FrontendDir and MCPDir are the root directories of the files the gateway
-	// serves to the web app and the MCP server. They are local for every Store.
+	// FrontendDir and MCPDir are the root directories of the web and MCP parts.
+	// They are local for every Store.
 	FrontendDir string
 	MCPDir      string
 	// S3Bucket is the bucket name used when Store == "s3".
@@ -88,6 +88,7 @@ type Package struct {
 	WASM       []byte // nil when there is none
 	Manifest   []byte // plugin.json
 	Migrations []MigrationFile
+	Web        map[string][]byte // the web part, by path below the plugin's directory
 	Hashes     plugindom.FileHashes
 }
 
@@ -154,7 +155,7 @@ func (s *Store) Verified(ctx context.Context, p plugindom.Plugin) (*Package, err
 //   - s3:    the same under s3://{S3Bucket}/{S3Prefix}/{name}/
 //   - both:  {FrontendDir}/{name}/** and {MCPDir}/{name}/**
 func (s *Store) ReadPackage(ctx context.Context, name string) (*Package, error) {
-	pkg := &Package{Hashes: plugindom.FileHashes{}}
+	pkg := &Package{Web: map[string][]byte{}, Hashes: plugindom.FileHashes{}}
 	for _, f := range []struct {
 		name, path string
 		into       *[]byte
@@ -182,14 +183,17 @@ func (s *Store) ReadPackage(ctx context.Context, name string) (*Package, error) 
 	}
 	pkg.Migrations = migrations
 
-	for _, tree := range []struct{ root, prefix string }{
-		{s.cfg.FrontendDir, plugindom.FileFrontendPrefix},
-		{s.cfg.MCPDir, plugindom.FileMCPPrefix},
+	for _, tree := range []struct {
+		root, prefix string
+		keep         map[string][]byte
+	}{
+		{s.cfg.FrontendDir, plugindom.FileFrontendPrefix, pkg.Web},
+		{s.cfg.MCPDir, plugindom.FileMCPPrefix, nil},
 	} {
 		if strings.TrimSpace(tree.root) == "" {
 			continue
 		}
-		if err := hashTree(filepath.Join(tree.root, name), tree.prefix, pkg.Hashes); err != nil {
+		if err := hashTree(filepath.Join(tree.root, name), tree.prefix, pkg.Hashes, tree.keep); err != nil {
 			return nil, fmt.Errorf("plugin store: %q: %w", name, err)
 		}
 	}
@@ -206,10 +210,10 @@ func hashOf(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// hashTree adds the hash of every file under root to hashes. A root that does
-// not exist has no files. Anything but plain files and directories is refused:
+// hashTree adds the hash of every file under root to hashes, and the bytes it
+// hashed to keep unless that is nil. A root that does not exist has no files. Anything but plain files and directories is refused:
 // what a link leads to can change without the link changing.
-func hashTree(root, prefix string, hashes plugindom.FileHashes) error {
+func hashTree(root, prefix string, hashes plugindom.FileHashes, keep map[string][]byte) error {
 	info, err := os.Lstat(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -231,16 +235,15 @@ func hashTree(root, prefix string, hashes plugindom.FileHashes) error {
 		if err != nil {
 			return err
 		}
-		f, err := os.Open(file) // #nosec G304 — path components from trusted config + DB
+		data, err := os.ReadFile(file) // #nosec G304 — path components from trusted config + DB
 		if err != nil {
 			return err
 		}
-		defer func() { _ = f.Close() }()
-		sum := sha256.New()
-		if _, err := io.Copy(sum, f); err != nil {
-			return err
+		rel = filepath.ToSlash(rel)
+		hashes[prefix+rel] = hashOf(data)
+		if keep != nil {
+			keep[rel] = data
 		}
-		hashes[prefix+filepath.ToSlash(rel)] = hex.EncodeToString(sum.Sum(nil))
 		return nil
 	})
 }

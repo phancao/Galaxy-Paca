@@ -221,9 +221,6 @@ services:
       - "3000:80"
     volumes:
       - ./caddy/Caddyfile.dev:/etc/caddy/Caddyfile:ro
-      # Frontend plugin store — built JS bundles, served at /plugins/.
-      # Layout: /var/www/plugins/<plugin-id>/assets/remoteEntry.js
-      - ../plugins/local/frontend:/var/www/plugins:ro
       # MCP plugin store — self-contained ESM bundles, served at /plugins-mcp/.
       # Layout: /var/www/plugins-mcp/<plugin-id>/mcp.js
       - ../plugins/local/mcp:/var/www/plugins-mcp:ro

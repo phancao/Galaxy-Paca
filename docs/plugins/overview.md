@@ -99,7 +99,7 @@ Uploaded → Validated (manifest, hash of every file recorded) → Installed
 ## Security Model
 
 ### Frontend
-- Plugin JS bundles are the plugin's own installed files, served by the gateway under `/plugins/<plugin-id>/`.
+- Plugin JS bundles are the plugin's own installed files, served by the API under `/plugins/<plugin-id>/`.
 - The host app enforces a strict Content Security Policy; plugin origins must be allowlisted in the server config.
 - Plugins receive only the context object the host explicitly passes to each extension point — they cannot access the host's React tree or internal stores directly.
 - Plugins should be sandboxed in an iframe for untrusted/third-party plugins (v2 consideration).

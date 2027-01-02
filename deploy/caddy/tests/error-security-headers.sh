@@ -6,8 +6,8 @@
 #
 # Run by .github/workflows/caddy-pr-ci.yml for every Caddyfile. A file that
 # declares no Strict-Transport-Security (the plain-HTTP dev override) is
-# skipped. Otherwise the file is booted in caddy:2-alpine and a file_server
-# 404 under /plugins/ and /plugins-mcp/ must carry the same security set as a
+# skipped. Otherwise the file is booted in caddy:2-alpine and a 404 of the api
+# under /plugins/ and of file_server under /plugins-mcp/ must carry the same security set as a
 # normal response: Strict-Transport-Security, X-Content-Type-Options nosniff,
 # X-Frame-Options DENY — and no Server header. Needs docker and curl.
 # =============================================================================
@@ -28,7 +28,8 @@ CADDYFILE_ABS="$(cd "$(dirname "$CADDYFILE")" && pwd)/$(basename "$CADDYFILE")"
 # Docker Desktop may not share the default $TMPDIR under /var/folders).
 WORK="$(mktemp -d "${CADDY_TEST_TMPDIR:-${TMPDIR:-/tmp}}/caddy-test.XXXXXX")"
 cleanup() {
-	docker rm -f "$NAME" >/dev/null 2>&1 || true
+	docker rm -f "$NAME" "$NAME-api" >/dev/null 2>&1 || true
+	docker network rm "$NAME" >/dev/null 2>&1 || true
 	rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -37,16 +38,20 @@ mkdir -p "$WORK/plugins/demo/assets" "$WORK/plugins-mcp/demo"
 echo 'export const x = 1;' >"$WORK/plugins/demo/assets/chunk-abc123.js"
 chmod -R a+rX "$WORK"
 
-docker run -d --name "$NAME" \
+# The API answers /plugins/*; a file server stands in for it.
+docker network create "$NAME" >/dev/null
+docker run -d --name "$NAME-api" --network "$NAME" --network-alias api \
+	-v "$WORK/plugins:/srv/plugins:ro" \
+	"$IMAGE" caddy file-server --root /srv --listen :8080 >/dev/null
+docker run -d --name "$NAME" --network "$NAME" \
 	-p "127.0.0.1:$PORT:80" \
 	-e SITE_ADDRESS=:80 \
 	-v "$CADDYFILE_ABS:/etc/caddy/Caddyfile:ro" \
-	-v "$WORK/plugins:/var/www/plugins:ro" \
 	-v "$WORK/plugins-mcp:/var/www/plugins-mcp:ro" \
 	"$IMAGE" >/dev/null
 
 for _ in $(seq 1 50); do
-	if curl -s -o /dev/null "http://127.0.0.1:$PORT/plugins/demo/assets/chunk-abc123.js"; then
+	if curl -sf -o /dev/null "http://127.0.0.1:$PORT/plugins/demo/assets/chunk-abc123.js"; then
 		break
 	fi
 	sleep 0.2

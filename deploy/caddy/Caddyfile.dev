@@ -64,17 +64,9 @@
 		reverse_proxy realtime:3001
 	}
 
-	handle_path /plugins/* {
-		root * /var/www/plugins
-
-		@wasm path *.wasm
-		header @wasm Content-Type "application/wasm"
-
-		@manifest path *remoteEntry.js
-		@chunk not path *remoteEntry.js
-		import plugin_cache @manifest "no-cache"
-		import plugin_cache @chunk "public, max-age=900, immutable"
-		file_server
+	handle /plugins/* {
+		import plugin_cache * "private, no-cache"
+		reverse_proxy api:8080
 	}
 
 	handle_path /plugins-mcp/* {
