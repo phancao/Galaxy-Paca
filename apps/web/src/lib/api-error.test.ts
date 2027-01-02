@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { ApiErrorCode, getApiErrorCode } from "./api-error";
+import {
+	ApiErrorCode,
+	getApiErrorCode,
+	isMembershipUnavailable,
+} from "./api-error";
 
 describe("getApiErrorCode", () => {
 	it("returns known API error code", () => {
@@ -34,5 +38,23 @@ describe("getApiErrorCode", () => {
 		};
 
 		expect(getApiErrorCode(error)).toBeNull();
+	});
+});
+
+describe("isMembershipUnavailable", () => {
+	it("is true only for the 503 that asks for a retry", () => {
+		const failure = (status: number, error_code: string) => ({
+			response: { status, data: { error_code } },
+		});
+		expect(
+			isMembershipUnavailable(failure(503, "AUTH_MEMBERSHIP_UNAVAILABLE")),
+		).toBe(true);
+		expect(isMembershipUnavailable(failure(401, "AUTH_TOKEN_INVALID"))).toBe(
+			false,
+		);
+		expect(isMembershipUnavailable(failure(503, "WIKI_UNAVAILABLE"))).toBe(
+			false,
+		);
+		expect(isMembershipUnavailable(new Error("network"))).toBe(false);
 	});
 });
