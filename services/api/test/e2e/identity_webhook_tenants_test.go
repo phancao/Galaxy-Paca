@@ -152,11 +152,9 @@ func startMultiTenantApp(t *testing.T) *multiTenantApp {
 		t.Fatalf("start the application: %v", err)
 	}
 	go func() { _ = api.Run() }()
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = api.Shutdown(ctx)
-	})
+	// Not waited for: each background consumer takes up to five seconds to stop,
+	// one after the other, and nothing here depends on them.
+	t.Cleanup(func() { go func() { _ = api.Shutdown(context.Background()) }() })
 	app.base = "http://127.0.0.1:" + port
 	app.waitReady(t)
 	return app
