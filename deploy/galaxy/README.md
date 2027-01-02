@@ -67,6 +67,23 @@ từ ngày 0, trước cả lần SSO đầu tiên. JIT login giữ nguyên: fin
   user hiện hữu bằng `PATCH /api/v1/admin/users/{id}` body `{"is_service": true}`
   (một lần, đã làm 18/07).
 
+## Mật khẩu riêng của Paca (SPA-19168)
+
+- Tài khoản đã nối đăng nhập Vortex thì không có mật khẩu riêng. Lúc nối lần đầu, mật khẩu cũ bị bỏ ngay trong câu ghi ấy; đặt lại hay đổi mật khẩu bị từ chối.
+- Tài khoản có mật khẩu mà chưa nối phải có chủ rõ ràng: nối vào đăng nhập Vortex, hoặc là tài khoản dịch vụ và chỉ dùng khoá API.
+- Chưa xong hai điều trên thì không đặt `AUTH_LOCAL_LOGIN_ENABLED=true` ở cửa ra ngoài, kể cả tạm thời.
+
+Xem trước dữ liệu cũ, chỉ đọc và chỉ in số đếm của từng tenant:
+
+```bash
+docker compose <các tệp -f như lúc up> run --rm --no-deps --entrypoint /app/api api accounts check
+```
+
+- `linked, password still stored`: số còn phải bỏ. Gồm cả tài khoản do lần đăng nhập đầu tự tạo trước bản này; chúng giữ mã băm của một chuỗi ngẫu nhiên không ai biết, không phân biệt được với mật khẩu thật.
+- `not linked, administrator, password`: phải đúng một tài khoản đang mở, là tài khoản quản trị khẩn cấp.
+
+Nâng cấp không tự bỏ mật khẩu cũ. Việc ấy không lấy lại được nên làm riêng, có sao lưu.
+
 ## Plugins
 
 - `plugins/com.galaxy.analytics` — **Analytics** (ADR-038 P3.4): 4 panel agile (Sprint Progress/burndown v1, Velocity, Status Distribution, Sprint Report) — component Module Federation THẬT (không iframe, không chart lib), tự fetch REST same-origin `/api/v1` bằng session của chính user (`credentials: "include"`, phân trang tasks theo cursor `page_size=100`), tính toán client-side + cache 60s; backend cũng là stub WASM trơ. Các phép xấp xỉ "không có history" ghi rõ ở footnote UI — xem `plugins/com.galaxy.analytics/README.md`.

@@ -161,8 +161,12 @@ func (r *UserRepository) FindByUsernameIncludingDeleted(ctx context.Context, use
 // the same INSERT (NULLIF keeps empty = NULL so the partial unique indexes
 // never collide on the empty string), so an admin/directory-sync creation is
 // atomic — a conflicting email or subject fails the whole INSERT and leaves no
-// half-linked row behind.
+// half-linked row behind. An account created linked gets no password, whatever
+// the caller passed (SPA-19168).
 func (r *UserRepository) Create(ctx context.Context, u *userdom.User) error {
+	if u.SignsInWithVortex() {
+		u.DropPassword()
+	}
 	_, err := r.db.ExecContext(ctx, `
 		INSERT INTO users (id, username, password_hash, full_name, role_id, must_change_password, created_at, updated_at, deleted_at, email, oidc_sub, is_service)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), NULLIF($11, ''), $12)`,
@@ -186,11 +190,16 @@ func (r *UserRepository) Create(ctx context.Context, u *userdom.User) error {
 // round-trips; email/oidc_sub stay EXCLUDED — those go through the dedicated
 // SetOIDCIdentity/LinkOIDC writers so a stale entity can never clear a link.
 // deleted_at is excluded for the same reason (SPA-18987): an edit that loaded
-// the account before it was closed must not reopen it.
+// the account before it was closed must not reopen it. So are the two password
+// columns of a linked account (SPA-19168): an edit that loaded it before it was
+// linked must not bring the dropped password back.
 func (r *UserRepository) Update(ctx context.Context, u *userdom.User) error {
 	_, err := r.db.ExecContext(ctx, `
-		UPDATE users SET username = $1, password_hash = $2, full_name = $3, role_id = $4,
-		  must_change_password = $5, updated_at = $6, is_service = $7
+		UPDATE users SET username = $1,
+		  password_hash = CASE WHEN oidc_sub IS NULL THEN $2 ELSE password_hash END,
+		  full_name = $3, role_id = $4,
+		  must_change_password = CASE WHEN oidc_sub IS NULL THEN $5 ELSE must_change_password END,
+		  updated_at = $6, is_service = $7
 		WHERE id = $8`,
 		u.Username, u.PasswordHash, u.FullName, u.RoleID.String(),
 		u.MustChangePassword, u.UpdatedAt, u.IsService, u.ID.String(),
@@ -217,7 +226,7 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 func rowToEntity(row *userReadRow) *userdom.User {
 	id, _ := uuid.Parse(row.ID)
 	roleID, _ := uuid.Parse(row.RoleID)
-	return &userdom.User{
+	u := &userdom.User{
 		ID:                 id,
 		Username:           row.Username,
 		PasswordHash:       row.PasswordHash,
@@ -233,6 +242,12 @@ func rowToEntity(row *userReadRow) *userdom.User {
 		DeletedAt:          row.DeletedAt,
 		DeactivationReason: row.DeactivationReason.String,
 	}
+	// An account linked before SPA-19168 may still carry the flag. Its owner
+	// cannot change the password, so honoring the flag would lock them out.
+	if u.SignsInWithVortex() {
+		u.MustChangePassword = false
+	}
+	return u
 }
 
 // mapUserUniqueViolation translates a users-table unique violation into the

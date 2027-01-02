@@ -47,6 +47,7 @@
 		"errors": {
 			"currentPasswordRequired": "Le mot de passe actuel est requis.",
 			"currentPasswordIncorrect": "Le mot de passe actuel est incorrect.",
+			"signsInWithVortex": "Vous vous connectez avec Vortex, ce compte n'a donc pas de mot de passe ici.",
 			"sessionExpired": "Votre session a expiré. Veuillez vous reconnecter.",
 			"serverError": "Une erreur s'est produite sur le serveur. Veuillez réessayer.",
 			"changeFailed": "Échec du changement de mot de passe."

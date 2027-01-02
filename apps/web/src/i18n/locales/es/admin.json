@@ -92,6 +92,7 @@
 			"errors": {
 				"userNotFound": "Este usuario ya no existe.",
 				"forbidden": "No tienes permiso para restablecer la contraseña de este usuario.",
+				"signsInWithVortex": "Este usuario inicia sesión con Vortex y no tiene contraseña aquí.",
 				"internalError": "Algo salió mal. Inténtalo de nuevo.",
 				"generic": "Algo salió mal."
 			}

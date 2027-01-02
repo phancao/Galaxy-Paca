@@ -6,8 +6,6 @@ package galaxyauth
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,7 +13,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"golang.org/x/crypto/bcrypt"
 
 	globalroledom "github.com/Paca-AI/api/internal/domain/globalrole"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
@@ -96,9 +93,9 @@ func (s *Service) WithMembership(gate MembershipGate) *Service {
 //     the person left is reopened; one closed for any other reason refuses the
 //     sign-in (userdom.ErrDeactivated) instead of being replaced;
 //  2. otherwise an active account with the same email is linked to the
-//     subject;
+//     subject, and its password is dropped;
 //  3. otherwise a new account is JIT-provisioned when auto-create is enabled,
-//     with an unusable random password and the configured default global role.
+//     without a password and with the configured default global role.
 func (s *Service) ResolveOIDCUser(ctx context.Context, id Identity) (*userdom.User, error) {
 	if id.Subject == "" {
 		return nil, fmt.Errorf("galaxyauth: id token has no subject")
@@ -135,6 +132,9 @@ func (s *Service) ResolveOIDCUser(ctx context.Context, id Identity) (*userdom.Us
 			if err := s.users.LinkOIDC(ctx, u.ID, id.Subject, id.Email); err != nil {
 				return nil, err
 			}
+			// u was read before the link; the session is issued from it.
+			u.OIDCSub = id.Subject
+			u.DropPassword()
 			s.log.Info("galaxyauth: linked existing user to OIDC subject", "user_id", u.ID, "username", u.Username)
 			return u, nil
 		}
@@ -160,17 +160,6 @@ func (s *Service) jitCreateUser(ctx context.Context, id Identity) (*userdom.User
 		return nil, err
 	}
 
-	// The account authenticates via SSO only: hash a throwaway random secret
-	// so password login can never match anything a human could know.
-	randomSecret := make([]byte, 32)
-	if _, err := rand.Read(randomSecret); err != nil {
-		return nil, fmt.Errorf("galaxyauth: generate password: %w", err)
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(hex.EncodeToString(randomSecret)), bcrypt.DefaultCost)
-	if err != nil {
-		return nil, fmt.Errorf("galaxyauth: hash password: %w", err)
-	}
-
 	fullName := id.Name
 	if fullName == "" {
 		fullName = username
@@ -180,7 +169,7 @@ func (s *Service) jitCreateUser(ctx context.Context, id Identity) (*userdom.User
 	u := &userdom.User{
 		ID:                 uuid.New(),
 		Username:           username,
-		PasswordHash:       string(hash),
+		PasswordHash:       userdom.NoPassword,
 		FullName:           fullName,
 		MustChangePassword: false,
 		RoleID:             role.ID,
@@ -293,10 +282,6 @@ func (s *Service) ProvisionDelegatedUser(ctx context.Context, id Identity) (*use
 	if err != nil {
 		return nil, fmt.Errorf("galaxyauth: resolve role %q: %w", userdom.RoleUser, err)
 	}
-	hash, err := unusablePasswordHash()
-	if err != nil {
-		return nil, err
-	}
 
 	for attempt := 1; attempt <= maxDelegatedCreateAttempts; attempt++ {
 		username, err := s.uniqueUsername(ctx, usernameBase(id))
@@ -311,7 +296,7 @@ func (s *Service) ProvisionDelegatedUser(ctx context.Context, id Identity) (*use
 		u := &userdom.User{
 			ID:           uuid.New(),
 			Username:     username,
-			PasswordHash: hash,
+			PasswordHash: userdom.NoPassword,
 			FullName:     fullName,
 			RoleID:       role.ID,
 			Role:         role.Name,
@@ -340,18 +325,4 @@ func (s *Service) ProvisionDelegatedUser(ctx context.Context, id Identity) (*use
 		}
 	}
 	return nil, fmt.Errorf("galaxyauth: create delegated user: username kept colliding after %d attempts", maxDelegatedCreateAttempts)
-}
-
-// unusablePasswordHash hashes a throwaway random secret so password login can
-// never match anything a human could know.
-func unusablePasswordHash() (string, error) {
-	randomSecret := make([]byte, 32)
-	if _, err := rand.Read(randomSecret); err != nil {
-		return "", fmt.Errorf("galaxyauth: generate password: %w", err)
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(hex.EncodeToString(randomSecret)), bcrypt.DefaultCost)
-	if err != nil {
-		return "", fmt.Errorf("galaxyauth: hash password: %w", err)
-	}
-	return string(hash), nil
 }

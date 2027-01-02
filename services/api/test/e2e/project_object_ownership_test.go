@@ -98,13 +98,9 @@ func seedProjectOwner(t *testing.T, env *e2eEnv, username string) ownerClient {
 	t.Helper()
 	const password = "ownerpass1!"
 	seedUser(t, env, username, password, username)
-	// The Wiki is only called for people it can be told about.
 	person, err := env.userRepo.FindByUsername(env.ctx, username)
 	if err != nil {
 		t.Fatalf("find %s: %v", username, err)
-	}
-	if err := env.userRepo.SetOIDCIdentity(env.ctx, person.ID, username+"@example.test", "sub-"+username); err != nil {
-		t.Fatalf("link %s to Identity: %v", username, err)
 	}
 	roleName := "PROJECT_OWNER_" + uuid.NewString()
 	if err := env.roleRepo.Create(env.ctx, &globalroledom.GlobalRole{
@@ -116,6 +112,11 @@ func seedProjectOwner(t *testing.T, env *e2eEnv, username string) ownerClient {
 	}
 	assignGlobalRolesByName(t, env, username, roleName)
 	client, token := projectAdminLogin(t, env, username, password)
+	// The Wiki is only called for people it can be told about. Linked after the
+	// sign-in, because a linked account has no password (SPA-19168).
+	if err := env.userRepo.SetOIDCIdentity(env.ctx, person.ID, username+"@example.test", "sub-"+username); err != nil {
+		t.Fatalf("link %s to Identity: %v", username, err)
+	}
 	return ownerClient{env: env, client: client, token: token}
 }
 

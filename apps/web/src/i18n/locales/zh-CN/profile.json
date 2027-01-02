@@ -47,6 +47,7 @@
 		"errors": {
 			"currentPasswordRequired": "当前密码不能为空。",
 			"currentPasswordIncorrect": "当前密码不正确。",
+			"signsInWithVortex": "您通过 Vortex 登录，因此该账户在此没有密码。",
 			"sessionExpired": "您的会话已过期，请重新登录。",
 			"serverError": "服务器出现错误，请重试。",
 			"changeFailed": "修改密码失败。"

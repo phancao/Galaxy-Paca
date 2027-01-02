@@ -20,6 +20,7 @@ export const ApiErrorCode = {
 	UserDeactivated: "USER_DEACTIVATED",
 	UsernameTaken: "USER_USERNAME_TAKEN",
 	IdentityManagedByDirectory: "USER_IDENTITY_MANAGED_BY_DIRECTORY",
+	SignsInWithVortex: "USER_SIGNS_IN_WITH_VORTEX",
 	InvalidCurrentPassword: "USER_INVALID_CURRENT_PASSWORD",
 	Forbidden: "FORBIDDEN",
 

@@ -29,6 +29,14 @@ func main() {
 		return
 	}
 
+	// "api accounts check" counts the accounts that hold a password, and stops.
+	if len(os.Args) == 3 && os.Args[1] == "accounts" && os.Args[2] == "check" {
+		if err := bootstrap.CheckAccounts(context.Background(), cfg, os.Stdout); err != nil {
+			log.Fatalf("accounts check: %v", err)
+		}
+		return
+	}
+
 	app, err := bootstrap.New(cfg)
 	if err != nil {
 		log.Fatalf("bootstrap: %v", err)

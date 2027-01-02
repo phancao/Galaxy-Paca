@@ -47,6 +47,7 @@
 		"errors": {
 			"currentPasswordRequired": "Vui lòng nhập mật khẩu hiện tại.",
 			"currentPasswordIncorrect": "Mật khẩu hiện tại không đúng.",
+			"signsInWithVortex": "Bạn đăng nhập bằng Vortex nên tài khoản này không có mật khẩu ở đây.",
 			"sessionExpired": "Phiên đăng nhập của bạn đã hết hạn. Vui lòng đăng nhập lại.",
 			"serverError": "Đã xảy ra lỗi trên máy chủ. Vui lòng thử lại.",
 			"changeFailed": "Đổi mật khẩu thất bại."

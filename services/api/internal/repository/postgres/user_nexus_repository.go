@@ -44,10 +44,11 @@ func (r *UserRepository) FindByOIDCSubIncludingDeleted(ctx context.Context, sub 
 
 // CloseByIdentity implements userdom.DeactivationStore. An account matched by
 // email only is linked while it is closed, or nothing could find it again when
-// the person returns.
+// the person returns; like any first link, that drops its password.
 func (r *UserRepository) CloseByIdentity(ctx context.Context, id uuid.UUID, sub string) (bool, error) {
 	return r.changed(ctx, "close by identity", `
-		UPDATE users SET deleted_at = $1, updated_at = $1, deactivation_reason = $2,
+		UPDATE users SET deleted_at = $1, updated_at = $1, deactivation_reason = $2,`+
+		fmt.Sprintf(dropPasswordOnFirstLink, "$3")+`
 		  oidc_sub = COALESCE(oidc_sub, NULLIF($3, ''))
 		WHERE id = $4 AND deleted_at IS NULL AND NOT is_service`,
 		time.Now().UTC(), userdom.DeactivatedByIdentity, sub, id.String())
