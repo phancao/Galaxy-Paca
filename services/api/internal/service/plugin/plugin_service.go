@@ -35,12 +35,16 @@ func (s *Service) InstallPlugin(ctx context.Context, input plugindom.InstallInpu
 	if err := input.Manifest.Validate(); err != nil {
 		return nil, apierr.New(apierr.CodeBadRequest, "invalid plugin manifest: "+err.Error())
 	}
+	if err := input.Files.Validate(); err != nil {
+		return nil, apierr.New(apierr.CodeBadRequest, err.Error())
+	}
 	now := time.Now()
 	p := &plugindom.Plugin{
 		ID:          uuid.New(),
 		Name:        input.Name,
 		Version:     input.Version,
 		Manifest:    input.Manifest,
+		Files:       input.Files,
 		Enabled:     input.Enabled,
 		InstalledAt: now,
 		UpdatedAt:   now,
@@ -65,6 +69,12 @@ func (s *Service) UpdatePlugin(ctx context.Context, id uuid.UUID, input plugindo
 			return nil, apierr.New(apierr.CodeBadRequest, "invalid plugin manifest: "+err.Error())
 		}
 		p.Manifest = *input.Manifest
+	}
+	if input.Files != nil {
+		if err := input.Files.Validate(); err != nil {
+			return nil, apierr.New(apierr.CodeBadRequest, err.Error())
+		}
+		p.Files = *input.Files
 	}
 	if input.Enabled != nil {
 		p.Enabled = *input.Enabled

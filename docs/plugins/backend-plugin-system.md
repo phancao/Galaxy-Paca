@@ -310,12 +310,32 @@ plugins:
     - https://cdn.example.com
 ```
 
+## Plugin Files
+
+Installing a plugin records the SHA-256 of every file of it: the WASM module, `plugin.json`, each migration, and every file of the web and MCP parts. A catalog installation takes them from the downloaded artifacts. `POST` and `PATCH /api/v1/admin/plugins` take them as `files_sha256`; `scripts/plugin-files-sha256.sh --json` prints them, to be run where the plugin was built.
+
+At start, and whenever a plugin is turned on or changed, the API reads the files, hashes the bytes it read and goes on with those bytes only if
+
+- every file matches and none was added or removed,
+- the registered manifest is the one in `plugin.json`, since that decides what the plugin may do,
+- `frontend.remoteEntryUrl` and `mcp.remoteEntryUrl` name files of the plugin itself, under `/plugins/<plugin-id>/` and `/plugins-mcp/<plugin-id>/`.
+
+Otherwise no migration runs and nothing is loaded. The log names the plugin, `GET /api/v1/plugins` lists it as not enabled, and administrators get the reason in `load_error` and on the Plugins page. Installing such a plugin answers `409 PLUGIN_FILES_NOT_VERIFIED`. Nothing is ever recorded from the files that happen to be on the server.
+
+A plugin registered before hashes were recorded needs one from the platform, in `PLUGINS_FILES_SHA256` (`name=sha256,…`, from `scripts/plugin-files-sha256.sh --digest` on a build of its source). `api plugins check` lists, for every tenant, each plugin with both sides and whether it would be loaded; it only reads.
+
+The MCP server checks the module it imports against the recorded hash. The web part is checked when the API loads the plugin.
+
+### Outbound Hosts
+
+A plugin declares the hosts it contacts in `backend.allowedOutboundDomains` (`"*"` is every host). Whoever installs it has to agree to them: without the same names in `approved_outbound_domains` the API answers `409 PLUGIN_OUTBOUND_NOT_APPROVED` with the list in `details.outbound_domains`. A new version that declares further hosts needs agreement to those.
+
 ## Security Considerations
 
 - WASM modules have **no filesystem access** (wazero's WASI filesystem is not mounted).
 - WASM modules have **no raw network access**; all external communication must go through host functions.
 - Core data is confined to the **project of the running call** and to what its caller may do there (see Core Data Access). A plugin's own tables are confined to its schema, not to a project: a plugin that keeps data of several projects separates them itself.
-- Plugin WASM binaries should be **signed** by the publisher. The host verifies the signature against a public key stored in the plugin manifest before loading. (v1: signature check is enforced for third-party plugins; first-party plugins bypass in dev mode.)
+- Only the files that were installed are loaded (see Plugin Files). Publishers' signatures are not checked: trust in a plugin comes from whoever installs it, or from the pinned catalog.
 - WASM execution errors are caught by wazero and converted to 500 responses; the host never panics due to a plugin crash.
 - Inbound request bodies are capped (see Resource Limits) before being handed to a plugin. Plugin SDK allocators are simple bump allocators with no bounds checking of their own, so an oversized payload would otherwise advance a plugin's allocator cursor past the end of its memory; the host always resets a plugin's allocator after each call, including on failure, so a single bad request cannot leave an instance unable to serve later ones.
 - The host gives plugins no secrets (see Host Configuration). A secret a plugin needs for itself is never baked into the WASM binary; the plugin keeps it in its own storage.

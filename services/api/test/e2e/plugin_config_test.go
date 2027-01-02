@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -57,13 +58,19 @@ func TestE2E_PluginConfigIsForAdministrators(t *testing.T) {
 		secret    = "6c0d1f6a6c0d1f6a6c0d1f6a6c0d1f6a6c0d1f6a6c0d1f6a6c0d1f6a6c0d1f6a"
 		publicURL = "https://paca.example.test"
 	)
-	app := startPluginApp(t,
-		map[string]string{"ENCRYPTION_KEY": secret, "PUBLIC_URL": publicURL, "DB_APP_ROLE": scopeAppRole},
-		map[string]string{reader: notesMigration, asker: notesMigration},
-		`UPDATE plugins SET manifest = jsonb_set(manifest, '{backend,allowedConfigKeys}', '["PUBLIC_URL"]') WHERE name = '`+reader+`'`,
-		`UPDATE plugins SET manifest = jsonb_set(manifest, '{backend,allowedConfigKeys}', '["PUBLIC_URL","ENCRYPTION_KEY","NO_SUCH_KEY"]') WHERE name = '`+asker+`'`,
-		`UPDATE plugins SET manifest = jsonb_set(manifest, '{frontend}', '{"remoteEntryUrl":"/plugins/x/remoteEntry.js"}')`,
-	)
+	app := preparePluginApp(t,
+		map[string]string{"ENCRYPTION_KEY": secret, "PUBLIC_URL": publicURL, "DB_APP_ROLE": scopeAppRole})
+	for name, keys := range map[string][]string{
+		reader: {"PUBLIC_URL"}, asker: {"PUBLIC_URL", "ENCRYPTION_KEY", "NO_SUCH_KEY"},
+	} {
+		manifest := scopeManifest(name)
+		manifest["backend"].(map[string]any)["allowedConfigKeys"] = keys
+		manifest["frontend"] = map[string]any{"remoteEntryUrl": "/plugins/" + name + "/remoteEntry.js"}
+		app.placeWith(name, manifest, map[string]string{"000001.sql": notesMigration})
+		writeFile(t, filepath.Join(app.frontendDir, name, "remoteEntry.js"), []byte("export {}"))
+		app.register(name, manifest, app.hashes(name))
+	}
+	app.start()
 	idOf := func(name string) string { return app.strings1(`SELECT id::text FROM plugins WHERE name = $1`, name)[0] }
 	member := app.member("config-member")
 

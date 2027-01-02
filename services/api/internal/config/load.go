@@ -220,6 +220,10 @@ func Load() (*Config, error) {
 	if sum, err := hex.DecodeString(catalogSHA256); err != nil || (len(sum) != 0 && len(sum) != sha256.Size) {
 		errs = append(errs, fmt.Errorf("config: PLUGINS_MARKETPLACE_CATALOG_SHA256 is not a SHA-256 in hex"))
 	}
+	pluginFiles, err := parsePluginPins(env("PLUGINS_FILES_SHA256", ""))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("config: PLUGINS_FILES_SHA256: %w", err))
+	}
 
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
@@ -312,6 +316,7 @@ func Load() (*Config, error) {
 			MarketplaceTimeout:    marketplaceTimeout,
 
 			MarketplaceCatalogSHA256: catalogSHA256,
+			FilesSHA256:              pluginFiles,
 			AdminInstall:             pluginsAdminInstall,
 			Managed:                  pluginsManaged,
 			Limits: PluginLimitsConfig{
@@ -612,4 +617,24 @@ func splitCommaList(s string) []string {
 		}
 	}
 	return out
+}
+
+// parsePluginPins reads "name=sha256,name=sha256".
+func parsePluginPins(value string) (map[string]string, error) {
+	pins := map[string]string{}
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item == "" {
+			continue
+		}
+		name, sum, _ := strings.Cut(item, "=")
+		name, sum = strings.TrimSpace(name), strings.ToLower(strings.TrimSpace(sum))
+		if raw, err := hex.DecodeString(sum); name == "" || err != nil || len(raw) != sha256.Size {
+			return nil, fmt.Errorf("%q is not <plugin name>=<SHA-256 in hex>", item)
+		}
+		if _, twice := pins[name]; twice {
+			return nil, fmt.Errorf("%q is listed twice", name)
+		}
+		pins[name] = sum
+	}
+	return pins, nil
 }

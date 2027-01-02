@@ -113,6 +113,14 @@ type Runtime struct {
 
 	mu      sync.RWMutex
 	plugins map[string]*pluginInstance // keyed by plugin.Name
+	files   map[string]FilesStatus     // last check of each plugin's files, by plugin.Name
+}
+
+// FilesStatus is the outcome of checking a plugin's files against the hashes
+// recorded for it. Err is nil when they match; Hashes is then the list.
+type FilesStatus struct {
+	Err    error
+	Hashes plugindom.FileHashes
 }
 
 // Keep fetch response cap aligned with existing plugin artifact per-file limit.
@@ -150,7 +158,36 @@ func NewRuntime(store *Store, services HostServices, limits ResourceLimits, log 
 		services: services,
 		log:      log,
 		plugins:  make(map[string]*pluginInstance),
+		files:    make(map[string]FilesStatus),
 	}
+}
+
+// FilesStatus returns the outcome of the last check of p's files, made when it
+// was loaded, or checks them now if they never were.
+func (r *Runtime) FilesStatus(ctx context.Context, p plugindom.Plugin) FilesStatus {
+	r.mu.RLock()
+	status, known := r.files[p.Name]
+	r.mu.RUnlock()
+	if !known {
+		_, _ = r.verifiedFiles(ctx, p)
+		r.mu.RLock()
+		status = r.files[p.Name]
+		r.mu.RUnlock()
+	}
+	return status
+}
+
+// verifiedFiles is Store.Verified, remembering the outcome for FilesStatus.
+func (r *Runtime) verifiedFiles(ctx context.Context, p plugindom.Plugin) (*Package, error) {
+	pkg, err := r.store.Verified(ctx, p)
+	status := FilesStatus{Err: err}
+	if err == nil {
+		status.Hashes = pkg.Hashes
+	}
+	r.mu.Lock()
+	r.files[p.Name] = status
+	r.mu.Unlock()
+	return pkg, err
 }
 
 // MaxRequestBodyBytes returns the configured request-payload size limit so
@@ -179,7 +216,8 @@ func (r *Runtime) LoadAll(ctx context.Context, plugins []*plugindom.Plugin) erro
 // If a module with the same name is already loaded it is unloaded first.
 //
 // The module gets a database connection confined to its own schema; when that
-// cannot be had, the plugin is not loaded.
+// cannot be had, the plugin is not loaded. Neither is one whose files are not
+// those recorded at its installation (ErrFilesNotVerified).
 func (r *Runtime) Load(ctx context.Context, p plugindom.Plugin) error {
 	// Also for a plugin registered before its manifest was checked.
 	if err := p.Manifest.ValidateConfigKeys(); err != nil {
@@ -199,9 +237,12 @@ func (r *Runtime) Load(ctx context.Context, p plugindom.Plugin) error {
 // loadWith is Load once the plugin's database connection exists. The loaded
 // instance takes db over; on error it stays with the caller.
 func (r *Runtime) loadWith(ctx context.Context, p plugindom.Plugin, db *sql.DB) error {
-	wasmBytes, err := r.store.LoadWASM(ctx, p.Name)
+	pkg, err := r.verifiedFiles(ctx, p)
 	if err != nil {
-		return fmt.Errorf("runtime load %q: %w", p.Name, err)
+		return fmt.Errorf("runtime load: %w", err)
+	}
+	if pkg.WASM == nil {
+		return fmt.Errorf("runtime load %q: it has no backend.wasm", p.Name)
 	}
 
 	// Build a fresh wazero runtime for this plugin with memory limits.
@@ -224,7 +265,7 @@ func (r *Runtime) loadWith(ctx context.Context, p plugindom.Plugin, db *sql.DB) 
 	}
 
 	// Compile + instantiate the plugin module.
-	compiled, err := wasmRT.CompileModule(ctx, wasmBytes)
+	compiled, err := wasmRT.CompileModule(ctx, pkg.WASM)
 	if err != nil {
 		_ = wasmRT.Close(ctx)
 		return fmt.Errorf("runtime load %q: compile: %w", p.Name, err)
@@ -270,6 +311,7 @@ func (r *Runtime) loadWith(ctx context.Context, p plugindom.Plugin, db *sql.DB) 
 func (r *Runtime) Unload(ctx context.Context, name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	delete(r.files, name)
 	if inst, ok := r.plugins[name]; ok {
 		r.unloadLocked(ctx, inst)
 		delete(r.plugins, name)

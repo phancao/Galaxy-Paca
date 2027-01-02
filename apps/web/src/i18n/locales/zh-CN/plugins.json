@@ -5,6 +5,10 @@
 		"empty": "未找到任何插件市场插件。",
 		"managedByPlatform": "此处的插件由平台管理。如需安装、升级或移除，请联系平台运维人员。",
 		"actionFailed": "操作未完成，请重试。",
+		"notLoaded": "以下插件已关闭，因为其文件与安装时的不一致。请联系平台运维人员。",
+		"outboundDomains": "此插件会向尚未批准的主机发送请求：",
+		"anyDomain": "任意主机",
+		"approveDomains": "批准并继续",
 		"card": {
 			"installed": "已安装",
 			"updateAvailable": "有可用更新",

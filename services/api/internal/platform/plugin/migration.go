@@ -4,9 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"time"
+
+	plugindom "github.com/Paca-AI/api/internal/domain/plugin"
 )
 
 // MigrationRunner runs plugin-owned SQL migration files within the plugin's
@@ -71,9 +72,21 @@ func (mr *MigrationRunner) Adopt(ctx context.Context, pluginName string) error {
 // Run applies any new migration files for the given plugin.
 // It creates the plugin schema and migrations tracking table if they do not
 // exist, then applies files that are not yet recorded there.
-func (mr *MigrationRunner) Run(ctx context.Context, pluginName string) error {
+//
+// Nothing runs unless all of the plugin's files are the installed ones; then
+// the error is ErrFilesNotVerified.
+func (mr *MigrationRunner) Run(ctx context.Context, p plugindom.Plugin) error {
+	pluginName := p.Name
 	ctx, cancel := context.WithTimeout(ctx, maxMigrationTime)
 	defer cancel()
+
+	if err := checkPluginDB(mr.db, pluginName); err != nil {
+		return fmt.Errorf("plugin migration %q: %w", pluginName, err)
+	}
+	pkg, err := mr.store.Verified(ctx, p)
+	if err != nil {
+		return fmt.Errorf("plugin migration: %w", err)
+	}
 
 	// 1. Ensure the plugin's role and schema exist, and connect as that role.
 	db, err := openPluginDB(ctx, mr.db, pluginName)
@@ -101,15 +114,7 @@ func (mr *MigrationRunner) Run(ctx context.Context, pluginName string) error {
 		return fmt.Errorf("plugin migration %q: create migrations table: %w", pluginName, err)
 	}
 
-	// 4. Load migration files from the store.
-	files, err := mr.store.ListMigrations(ctx, pluginName)
-	if err != nil {
-		return fmt.Errorf("plugin migration %q: list files: %w", pluginName, err)
-	}
-	// Ensure lexicographic order even if the store returns them unordered.
-	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
-
-	// 5. Determine which migrations have already been applied.
+	// 4. Determine which migrations have already been applied.
 	rows, err := db.QueryContext(ctx,
 		"SELECT filename FROM "+quotedSchema+".plugin_schema_migrations")
 	if err != nil {
@@ -129,8 +134,8 @@ func (mr *MigrationRunner) Run(ctx context.Context, pluginName string) error {
 		return fmt.Errorf("plugin migration %q: scan applied: %w", pluginName, err)
 	}
 
-	// 6. Apply pending migrations in a single transaction per file.
-	for _, f := range files {
+	// 5. Apply pending migrations, as verified above, in a transaction per file.
+	for _, f := range pkg.Migrations {
 		if _, ok := applied[f.Name]; ok {
 			continue // already applied
 		}

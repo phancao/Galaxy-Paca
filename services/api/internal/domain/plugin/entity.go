@@ -19,6 +19,7 @@ type Plugin struct {
 	Name        string         // reverse-DNS id, e.g. "com.paca.checklist"
 	Version     string         // semver, e.g. "1.0.0"
 	Manifest    PluginManifest // parsed plugin.json
+	Files       FileHashes     // recorded at installation; empty for a plugin registered without
 	Enabled     bool
 	InstalledAt time.Time
 	UpdatedAt   time.Time

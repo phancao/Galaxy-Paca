@@ -11,6 +11,7 @@ type InstallInput struct {
 	Name     string
 	Version  string
 	Manifest PluginManifest
+	Files    FileHashes
 	Enabled  bool
 }
 
@@ -19,6 +20,7 @@ type InstallInput struct {
 type UpdateInput struct {
 	Version  *string
 	Manifest *PluginManifest
+	Files    *FileHashes
 	Enabled  *bool
 }
 

@@ -5,6 +5,10 @@
 		"empty": "No se encontraron plugins en el mercado.",
 		"managedByPlatform": "La plataforma gestiona los plugins aquí. Pide a quien la administra que los instale, actualice o elimine.",
 		"actionFailed": "No se pudo completar la acción. Inténtalo de nuevo.",
+		"notLoaded": "Estos plugins están desactivados porque sus archivos no son los que se instalaron. Avisa a quien administra la plataforma.",
+		"outboundDomains": "Este plugin envía solicitudes a servidores que nadie ha aprobado todavía:",
+		"anyDomain": "Cualquier servidor",
+		"approveDomains": "Aprobar y continuar",
 		"card": {
 			"installed": "Instalado",
 			"updateAvailable": "Actualización disponible",

@@ -5,6 +5,10 @@
 		"empty": "No marketplace plugins found.",
 		"managedByPlatform": "Plugins here are managed by the platform. Ask whoever runs it to install, upgrade or remove one.",
 		"actionFailed": "That did not work. Please try again.",
+		"notLoaded": "These plugins are turned off because their files are not the ones that were installed. Tell whoever runs the platform.",
+		"outboundDomains": "This plugin sends requests to hosts nobody has approved yet:",
+		"anyDomain": "Any host",
+		"approveDomains": "Approve and continue",
 		"card": {
 			"installed": "Installed",
 			"updateAvailable": "Update available",
