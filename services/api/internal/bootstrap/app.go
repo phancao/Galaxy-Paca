@@ -370,7 +370,7 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	}
 	wikiSpaceService := wikispacesvc.New(wikiRepo,
 		wiki.New(cfg.Wiki.APIURL, cfg.Wiki.APIToken, cfg.Wiki.PublicURL),
-		projectRepo, projectRepo, userRepo, log)
+		projectRepo, projectRepo, userRepo, tc.Code, log)
 	sprintService := sprintsvc.NewCachedSprintService(sprintsvc.New(sprintRepo, taskRepo), cacheStore, cfg.Cache.SprintTTL, log)
 	viewService := sprintsvc.NewCachedViewService(sprintsvc.NewViewService(viewRepo), cacheStore, cfg.Cache.SprintTTL, log)
 	notificationService := notificationsvc.New(notificationRepo, projectRepo, publisher)

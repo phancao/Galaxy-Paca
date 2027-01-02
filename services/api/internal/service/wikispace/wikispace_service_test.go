@@ -23,15 +23,17 @@ import (
 // caller the Wiki cannot be told about is refused before any request is sent.
 
 const (
-	folderID = "folder-1"
-	pageID   = "page-1"
+	folderID   = "folder-1"
+	pageID     = "page-1"
+	tenantCode = "tenant-1"
 )
 
 type wikiRequest struct {
-	method, actAs, actAsEmail string
+	method, actAs, actAsEmail, actAsTenant string
 }
 
-// recordingWiki answers every RPC method and keeps what it was asked.
+// recordingWiki answers every RPC method and keeps what it was asked. Like the
+// Wiki (ADR-058), it refuses to act as a person whose tenant is not named.
 type recordingWiki struct {
 	mu       sync.Mutex
 	requests []wikiRequest
@@ -41,11 +43,19 @@ func (w *recordingWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	method := strings.TrimPrefix(r.URL.Path, "/api/")
 	w.mu.Lock()
 	w.requests = append(w.requests, wikiRequest{
-		method:     method,
-		actAs:      r.Header.Get("X-Galaxy-Act-As"),
-		actAsEmail: r.Header.Get("X-Galaxy-Act-As-Email"),
+		method:      method,
+		actAs:       r.Header.Get("X-Galaxy-Act-As"),
+		actAsEmail:  r.Header.Get("X-Galaxy-Act-As-Email"),
+		actAsTenant: r.Header.Get("X-Galaxy-Act-As-Tenant"),
 	})
 	w.mu.Unlock()
+	rw.Header().Set("Content-Type", "application/json")
+	if r.Header.Get("X-Galaxy-Act-As") != "" && r.Header.Get("X-Galaxy-Act-As-Tenant") == "" {
+		rw.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(rw).Encode(map[string]any{"ok": false, "status": 401, "error": "authentication_required",
+			"message": "TENANT_REQUIRED: act-as needs x-galaxy-act-as-tenant"})
+		return
+	}
 
 	var data any
 	switch method {
@@ -58,7 +68,6 @@ func (w *recordingWiki) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	default:
 		data = map[string]any{"id": pageID, "title": "page", "url": "/doc/page"}
 	}
-	rw.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(rw).Encode(map[string]any{"ok": true, "status": 200, "data": data})
 }
 
@@ -158,9 +167,9 @@ func wikiOperations() []wikiOperation {
 	}
 }
 
-// runOperation runs op as user and returns what the Wiki received, how many
-// rows Paca wrote and the error of the operation.
-func runOperation(t *testing.T, op wikiOperation, user uuid.UUID, find func() (*userdom.User, error)) ([]wikiRequest, int, error) {
+// runOperation runs op as user in tenant and returns what the Wiki received,
+// how many rows Paca wrote and the error of the operation.
+func runOperation(t *testing.T, op wikiOperation, tenant string, user uuid.UUID, find func() (*userdom.User, error)) ([]wikiRequest, int, error) {
 	t.Helper()
 	recorder := &recordingWiki{}
 	srv := httptest.NewServer(recorder)
@@ -170,7 +179,7 @@ func runOperation(t *testing.T, op wikiOperation, user uuid.UUID, find func() (*
 		spaces.space = &wikispacedom.ProjectWikiSpace{WikiFolderID: folderID, WikiURL: "/space"}
 	}
 	svc := wikispacesvc.New(spaces, wiki.New(srv.URL, "service-token", ""),
-		fakeProjects{}, nil, fakeUsers{find: find}, nil)
+		fakeProjects{}, nil, fakeUsers{find: find}, tenant, nil)
 	err := op.run(svc, user)
 	return recorder.received(), spaces.writes, err
 }
@@ -184,24 +193,26 @@ func TestUnidentifiedCallerNeverReachesTheWiki(t *testing.T) {
 		return func() (*userdom.User, error) { return nil, err }
 	}
 	callers := []struct {
-		name string
-		user uuid.UUID
-		find func() (*userdom.User, error)
-		want error
+		name   string
+		tenant string
+		user   uuid.UUID
+		find   func() (*userdom.User, error)
+		want   error
 	}{
-		{"nobody signed in", uuid.Nil, found(userdom.User{OIDCSub: "not-asked-for"}), wikispacedom.ErrActorUnidentified},
-		{"unknown user", uuid.New(), failed(userdom.ErrNotFound), wikispacedom.ErrActorUnidentified},
-		{"lookup answers nothing", uuid.New(), failed(nil), wikispacedom.ErrActorUnidentified},
-		{"lookup fails", uuid.New(), failed(errDatabase), errDatabase},
-		{"no Identity id and no email", uuid.New(), found(userdom.User{Username: "local"}), wikispacedom.ErrActorUnidentified},
-		{"blank Identity id", uuid.New(), found(userdom.User{OIDCSub: "  "}), wikispacedom.ErrActorUnidentified},
+		{"nobody signed in", tenantCode, uuid.Nil, found(userdom.User{OIDCSub: "not-asked-for"}), wikispacedom.ErrActorUnidentified},
+		{"unknown user", tenantCode, uuid.New(), failed(userdom.ErrNotFound), wikispacedom.ErrActorUnidentified},
+		{"lookup answers nothing", tenantCode, uuid.New(), failed(nil), wikispacedom.ErrActorUnidentified},
+		{"lookup fails", tenantCode, uuid.New(), failed(errDatabase), errDatabase},
+		{"no Identity id and no email", tenantCode, uuid.New(), found(userdom.User{Username: "local"}), wikispacedom.ErrActorUnidentified},
+		{"blank Identity id", tenantCode, uuid.New(), found(userdom.User{OIDCSub: "  "}), wikispacedom.ErrActorUnidentified},
 		// The Wiki ignores the email header when no Identity id comes with it.
-		{"email only", uuid.New(), found(userdom.User{Email: "local@example.test"}), wikispacedom.ErrActorUnidentified},
+		{"email only", tenantCode, uuid.New(), found(userdom.User{Email: "local@example.test"}), wikispacedom.ErrActorUnidentified},
+		{"deployment without a tenant", "", uuid.New(), found(userdom.User{OIDCSub: "sub-1"}), wikispacedom.ErrActorUnidentified},
 	}
 	for _, op := range wikiOperations() {
 		for _, caller := range callers {
 			t.Run(op.name+"/"+caller.name, func(t *testing.T) {
-				requests, writes, err := runOperation(t, op, caller.user, caller.find)
+				requests, writes, err := runOperation(t, op, caller.tenant, caller.user, caller.find)
 				if !errors.Is(err, caller.want) {
 					t.Errorf("expected error %v, got %v", caller.want, err)
 				}
@@ -224,7 +235,7 @@ func TestIdentifiedCallerIsNamedOnEveryWikiCall(t *testing.T) {
 	for _, op := range wikiOperations() {
 		for name, person := range people {
 			t.Run(op.name+"/"+name, func(t *testing.T) {
-				requests, _, err := runOperation(t, op, uuid.New(), func() (*userdom.User, error) { return &person, nil })
+				requests, _, err := runOperation(t, op, tenantCode, uuid.New(), func() (*userdom.User, error) { return &person, nil })
 				if err != nil {
 					t.Fatalf("expected success, got %v", err)
 				}
@@ -232,8 +243,8 @@ func TestIdentifiedCallerIsNamedOnEveryWikiCall(t *testing.T) {
 					t.Fatal("expected the Wiki to be called")
 				}
 				for _, req := range requests {
-					if req.actAs != person.OIDCSub || req.actAsEmail != person.Email {
-						t.Errorf("%s ran as %q %q", req.method, req.actAs, req.actAsEmail)
+					if req.actAs != person.OIDCSub || req.actAsEmail != person.Email || req.actAsTenant != tenantCode {
+						t.Errorf("%s ran as %q %q in tenant %q", req.method, req.actAs, req.actAsEmail, req.actAsTenant)
 					}
 				}
 			})
