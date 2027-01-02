@@ -38,14 +38,22 @@ docker inspect "$API_CONTAINER" >/dev/null 2>&1 || fail "container $API_CONTAINE
 STAGE=$(mktemp -d)
 PREVIOUS=$(mktemp -d)
 REPLACING=""
+# The container's root may lack the right to delete other users' files (cap_drop),
+# so they are handed to app, the owner of the stores, and app deletes them.
+remove_installed() {
+  docker exec -u 0 "$API_CONTAINER" sh -c \
+    'for dir; do [ ! -d "$dir" ] || chown -R app:app "$dir" || exit 1; done' - "$@" \
+    && docker exec -u app "$API_CONTAINER" rm -rf "$@"
+}
+
 # Unless the api accepted the new files, the previous ones go back.
 finish() {
   local status=$? store
   if [[ -n "$REPLACING" ]]; then
     for store in plugins plugins-frontend; do
-      docker exec -u 0 "$API_CONTAINER" rm -rf "/$store/$PLUGIN_ID" || true
-      [[ ! -d "$PREVIOUS/$store" ]] \
-        || docker cp "$PREVIOUS/$store" "$API_CONTAINER:/$store/$PLUGIN_ID" \
+      { remove_installed "/$store/$PLUGIN_ID" \
+        && { [[ ! -d "$PREVIOUS/$store" ]] \
+          || docker cp "$PREVIOUS/$store" "$API_CONTAINER:/$store/$PLUGIN_ID"; }; } \
         || { echo "FAIL: could not put /$store/$PLUGIN_ID back; its files are in $PREVIOUS" >&2; exit 1; }
     done
     echo "the previous files of $PLUGIN_ID are back in place" >&2
@@ -72,7 +80,7 @@ done
 # Files of an earlier build have to go: the api does not load a plugin with files
 # that are not in the list.
 REPLACING=1
-docker exec -u 0 "$API_CONTAINER" rm -rf "/plugins-frontend/$PLUGIN_ID" "/plugins/$PLUGIN_ID" \
+remove_installed "/plugins-frontend/$PLUGIN_ID" "/plugins/$PLUGIN_ID" \
   || fail "could not remove the previous files of $PLUGIN_ID"
 docker cp "$STAGE/backend/$PLUGIN_ID"  "$API_CONTAINER:/plugins/"
 docker cp "$STAGE/frontend/$PLUGIN_ID" "$API_CONTAINER:/plugins-frontend/"
