@@ -381,8 +381,9 @@ it to all tenant databases at once, each under its own `app.tenant_id`
 not linked yet; the other tenants match `oidc_sub` only. They also reopen an
 account only when identity lists the person as a member of that tenant. If any
 tenant fails, the others are still done and the answer is 5xx, so identity sends
-the event again. Leaving a tenant while staying active in Vortex does not close
-the account there; that is still the reconcile job's work.
+the event again. Leaving one tenant while staying active in Vortex does not
+close the account there: the webhook does not read the event's `tenants`, and
+the reconcile job only closes people who are active in no tenant at all.
 
 Instance-per-tenant is still supported (`GATEWAY_NETWORK_ALIAS` →
 `paca-<tenant>-gateway`, `deploy/galaxy/tenant-template/`) for a tenant that
