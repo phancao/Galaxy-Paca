@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -93,7 +94,43 @@ func (h *PluginHandler) refuseManaged(w http.ResponseWriter, r *http.Request) bo
 // PLUG-BE-10: Plugin management API
 // -------------------------------------------------------------------------
 
-// ListPlugins handles GET /api/v1/plugins.
+// forwardedRequestHeaders are the only request headers a plugin gets. Who is
+// calling reaches it as user_id, caller_id, caller_role and project_id, never as
+// the credential the caller used.
+var forwardedRequestHeaders = []string{"Content-Type", "Accept", "Accept-Language"}
+
+// credentialParams are query parameter names, lower case without separators,
+// that commonly carry a credential and are not passed on to plugins.
+var credentialParams = []string{
+	"token", "accesstoken", "refreshtoken", "idtoken", "authtoken", "bearertoken",
+	"jwt", "apikey", "xapikey", "authorization", "password", "secret", "clientsecret",
+}
+
+func isCredentialParam(name string) bool {
+	return slices.Contains(credentialParams, strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(name)))
+}
+
+// seesPluginSetup reports whether the caller administers plugins and so may see
+// how their backends are set up. Anything unclear counts as no.
+func (h *PluginHandler) seesPluginSetup(r *http.Request) bool {
+	claims := middleware.ClaimsFrom(r)
+	if claims == nil || h.authorizer == nil {
+		return false
+	}
+	userID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		return false
+	}
+	allowed, err := h.authorizer.HasPermissions(r.Context(), userID, nil, authz.PermissionUsersWrite)
+	if err != nil {
+		slog.Error("plugin list: permission check failed, answering as for a non-admin", "error", err)
+		return false
+	}
+	return allowed
+}
+
+// ListPlugins handles GET /api/v1/plugins. Callers who do not administer
+// plugins get the public part of each manifest.
 func (h *PluginHandler) ListPlugins(w http.ResponseWriter, r *http.Request) {
 	plugins, err := h.svc.ListPlugins(r.Context())
 	if err != nil {
@@ -111,11 +148,42 @@ func (h *PluginHandler) ListPlugins(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	full := h.seesPluginSetup(r)
 	items := make([]dto.PluginResponse, 0, len(plugins))
 	for _, p := range plugins {
-		items = append(items, dto.PluginResponseFromEntityWithSettings(p, settingsByPlugin[p.ID]))
+		item := dto.PluginResponseFromEntityWithSettings(p, settingsByPlugin[p.ID])
+		if !full {
+			item.Manifest = item.Manifest.Public()
+		}
+		items = append(items, item)
 	}
 	presenter.OK(w, r, dto.PluginListResponse{Plugins: items})
+}
+
+// GetPluginConfig handles GET /api/v1/admin/plugins/:pluginId/config: the host
+// config keys the plugin asks for. Of a secret it says only whether it is set.
+func (h *PluginHandler) GetPluginConfig(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "plugin runtime not available"))
+		return
+	}
+	id, err := parsePluginID(r)
+	if err != nil {
+		presenter.Error(w, r, err)
+		return
+	}
+	plugins, err := h.svc.ListPlugins(r.Context())
+	if err != nil {
+		presenter.Error(w, r, err)
+		return
+	}
+	for _, p := range plugins {
+		if p.ID == id {
+			presenter.OK(w, r, dto.PluginConfigResponseFromStatus(h.runtime.ConfigStatus(p.Manifest)))
+			return
+		}
+	}
+	presenter.Error(w, r, apierr.New(apierr.CodePluginNotFound, "plugin not found"))
 }
 
 // InstallPlugin handles POST /api/v1/admin/plugins.
@@ -758,11 +826,11 @@ func (h *PluginHandler) ProxyRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build flattened headers map (first value per header name).
-	headers := make(map[string]string, len(r.Header))
-	for k, vs := range r.Header {
-		if len(vs) > 0 {
-			headers[k] = vs[0]
+	// Flattened (first value per name), and only the headers plugins may see.
+	headers := make(map[string]string, len(forwardedRequestHeaders))
+	for _, k := range forwardedRequestHeaders {
+		if v := r.Header.Get(k); v != "" {
+			headers[k] = v
 		}
 	}
 
@@ -771,7 +839,7 @@ func (h *PluginHandler) ProxyRequest(w http.ResponseWriter, r *http.Request) {
 	rawQuery := r.URL.Query()
 	query := make(map[string]string, len(rawQuery))
 	for k, vs := range rawQuery {
-		if len(vs) > 0 {
+		if len(vs) > 0 && !isCredentialParam(k) {
 			query[k] = vs[0]
 		}
 	}
@@ -835,7 +903,8 @@ func (h *PluginHandler) ProxyRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for k, v := range pluginResp.Headers {
-		if !strings.EqualFold(k, "Content-Type") {
+		// Cookies on this origin are the application's own.
+		if !strings.EqualFold(k, "Content-Type") && !strings.EqualFold(k, "Set-Cookie") {
 			w.Header().Set(k, v)
 		}
 	}

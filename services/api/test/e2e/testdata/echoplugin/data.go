@@ -14,6 +14,7 @@ import (
 //	POST .../kv/set     {"key":..,"value":..}    -> {"ok":bool}
 //	POST .../kv/get     {"key":..}               -> {"ok":bool,"value":..}
 //	POST .../kv/delete  {"key":..}               -> {"ok":bool}
+//	POST .../config/get {"key":..}               -> {"ok":bool,"value":..}
 
 //go:wasmimport paca db_query
 func hostDBQuery(sqlPtr, sqlLen, paramsPtr, paramsLen, resultPtrPtr, resultLenPtr uint64)
@@ -29,6 +30,9 @@ func hostStorageSet(keyPtr, keyLen, valuePtr, valueLen uint64) uint32
 
 //go:wasmimport paca storage_delete
 func hostStorageDelete(keyPtr, keyLen uint64) uint32
+
+//go:wasmimport paca config_get
+func hostConfigGet(keyPtr, keyLen, valuePtrPtr, valueLenPtr uint64)
 
 type dataRequest struct {
 	SQL    string          `json:"sql"`
@@ -78,6 +82,10 @@ func routeData(path string, body []byte) (hostResponse, bool) {
 		resp.OK = hostStorageSet(keyPtr, keyLen, valuePtr, valueLen) == 1
 	case "kv/get":
 		hostStorageGet(keyPtr, keyLen, cell(outPtr), cell(outLen))
+		resp.OK = *outLen > 0
+		resp.Value = string(bytesAt(*outPtr, *outLen))
+	case "config/get":
+		hostConfigGet(keyPtr, keyLen, cell(outPtr), cell(outLen))
 		resp.OK = *outLen > 0
 		resp.Value = string(bytesAt(*outPtr, *outLen))
 	case "kv/delete":

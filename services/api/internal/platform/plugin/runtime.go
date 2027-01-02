@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -69,9 +70,13 @@ type HostServices struct {
 	Log *slog.Logger
 	// Publisher exposes event emission to plugins.
 	Publisher EventPublisher
-	// Config contains host-side config values exposed to plugins via
-	// paca.config_get when explicitly allowlisted in plugin manifest.
+	// Config contains host-side config values a plugin whose manifest asks for
+	// them gets from paca.config_get. Secrets do not belong here; see
+	// ConfigSecretsSet.
 	Config map[string]string
+	// ConfigSecretsSet says which of the host's secrets are set, never their
+	// value. Administrators see it; plugins do not.
+	ConfigSecretsSet map[string]bool
 	// HTTPClient is used by the paca.http_request host function.
 	HTTPClient *http.Client
 	// AllowedOutboundDomains is the allowlist for paca.http_request outbound
@@ -176,6 +181,10 @@ func (r *Runtime) LoadAll(ctx context.Context, plugins []*plugindom.Plugin) erro
 // The module gets a database connection confined to its own schema; when that
 // cannot be had, the plugin is not loaded.
 func (r *Runtime) Load(ctx context.Context, p plugindom.Plugin) error {
+	// Also for a plugin registered before its manifest was checked.
+	if err := p.Manifest.ValidateConfigKeys(); err != nil {
+		return fmt.Errorf("runtime load %q: %w", p.Name, err)
+	}
 	db, err := openPluginDB(ctx, r.services.PluginDB, p.Name)
 	if err != nil {
 		return fmt.Errorf("runtime load %q: %w", p.Name, err)
@@ -1268,15 +1277,41 @@ func (r *Runtime) registerEventFunctions(b wazero.HostModuleBuilder, p plugindom
 }
 
 func isAllowedConfigKey(key string, backend *plugindom.BackendManifest) bool {
-	if backend == nil || len(backend.AllowedConfigKeys) == 0 {
-		return false
+	return backend != nil && plugindom.ConfigKeyReadable(key) && slices.Contains(backend.AllowedConfigKeys, key)
+}
+
+// ConfigKeyStatus describes one host config key a plugin's manifest asks for.
+type ConfigKeyStatus struct {
+	Key string
+	// Readable is true when the plugin gets the value.
+	Readable bool
+	// Secret is true for a secret of the host; Value is then empty.
+	Secret bool
+	Set    bool
+	Value  string
+}
+
+// ConfigStatus lists the host config keys the manifest asks for, for an
+// administrator. Of a secret it says only whether it is set.
+func (r *Runtime) ConfigStatus(m plugindom.PluginManifest) []ConfigKeyStatus {
+	if m.Backend == nil {
+		return nil
 	}
-	for _, allowed := range backend.AllowedConfigKeys {
-		if allowed == key {
-			return true
+	out := make([]ConfigKeyStatus, 0, len(m.Backend.AllowedConfigKeys))
+	for _, key := range m.Backend.AllowedConfigKeys {
+		status := ConfigKeyStatus{Key: key}
+		switch {
+		case plugindom.ConfigKeySecret(key):
+			status.Secret = true
+			status.Set = r.services.ConfigSecretsSet[key]
+		case plugindom.ConfigKeyReadable(key):
+			status.Readable = true
+			status.Value = r.services.Config[key]
+			status.Set = status.Value != ""
 		}
+		out = append(out, status)
 	}
-	return false
+	return out
 }
 
 // -------------------------------------------------------------------------
