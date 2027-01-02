@@ -73,7 +73,10 @@ describe("useProjectRealtime", () => {
 		expect(mocks.leaveProject).toHaveBeenCalledWith("proj-abc");
 	});
 
-	it("invalidates tasks query key on task.* events", () => {
+	it.each([
+		"task.created",
+		"plugin.com.paca.bdd.note.added",
+	])("invalidates tasks query key on %s", (type) => {
 		renderHook(() => useProjectRealtime("proj-abc"));
 
 		const [, listener] = mocks.socket.on.mock.calls[0] as [
@@ -81,7 +84,7 @@ describe("useProjectRealtime", () => {
 			(event: { type: string; payload: Record<string, unknown> }) => void,
 		];
 
-		listener({ type: "task.created", payload: {} });
+		listener({ type, payload: {} });
 
 		expect(mocks.invalidateQueries).toHaveBeenCalledWith({
 			queryKey: ["projects", "proj-abc", "tasks"],

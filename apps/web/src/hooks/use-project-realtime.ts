@@ -14,7 +14,7 @@
 //
 // Query invalidation strategy
 // ---------------------------
-// task.* events  → invalidate ["projects", projectId, "tasks"]
+// task.* and plugin.* events → invalidate ["projects", projectId, "tasks"]
 //                  This covers allTasksQueryOptions, taskQueryOptions,
 //                  sprintTasksQueryOptions, epicTasksQueryOptions, etc.
 // workflow.* events → invalidate ["projects", projectId, "workflows"] (the
@@ -49,7 +49,8 @@ export function useProjectRealtime(projectId: string): void {
 		function handleEvent(event: RealtimeEvent) {
 			const { type } = event;
 
-			if (type.startsWith("task.")) {
+			// plugin.* events include the activities plugins record on tasks.
+			if (type.startsWith("task.") || type.startsWith("plugin.")) {
 				void queryClient.invalidateQueries({
 					queryKey: ["projects", projectId, "tasks"],
 				});

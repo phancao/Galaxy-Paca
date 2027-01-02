@@ -10,6 +10,7 @@
 // Events are routed to namespace-scoped Socket.IO rooms:
 //
 //   task.*     events  →  project:<projectId>:tasks
+//   plugin.*   events  →  project:<projectId>:tasks
 //   workflow.* events  →  project:<projectId>:workflows (except
 //                          workflow.assigned, which is task-scoped)
 //

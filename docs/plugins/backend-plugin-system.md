@@ -67,12 +67,23 @@ A plugin reads and writes data in that namespace only. PostgreSQL enforces it: t
 | `paca.project_get(req_ptr, req_len, resp_ptr, max_len) → resp_len` | Get project metadata. |
 | `paca.members_list(req_ptr, req_len, resp_ptr, max_len) → resp_len` | List project members. |
 
+The host decides per call which project these functions may read, and never takes it from the plugin:
+
+- **Handling a request**: the project in the path of a route that declares `requirePermissions` with `scope: project`. The caller must hold `tasks.read` for tasks, `projects.read` for the project and `project.members.read` for members at the moment of the call. An agent is judged by its own permissions.
+- **Handling an event**: the project the event was recorded in. An event without a project gives access to none.
+- **`Init`, `Shutdown`, routes without a project**: none.
+
+Everything else is answered with `{"error": "not found"}`, whether it exists or not.
+
+Turning a plugin on lets it see the content of the events it subscribes to from **every project of the workspace**. Whoever approves a plugin should know this.
+
 #### Event System
 
 | Function | Description |
 |---|---|
 | `paca.event_subscribe(event_ptr, event_len) → ok` | Subscribe to a named core domain event (e.g., `task.created`, `sprint.closed`). Events are delivered at plugin startup based on manifest declarations. |
-| `paca.event_emit(req_ptr, req_len) → ok` | Emit a plugin-namespaced event (e.g., `com.paca.bdd.scenario_created`) to the Valkey Stream for consumption by the realtime service or other listeners. |
+| `paca.event_emit(req_ptr, req_len) → ok` | Send an event to the people who have the call's project open. The plugin gives a name such as `scenario_created`; the host sends `plugin.com.paca.bdd.scenario_created`, sets `project_id` and drops `recipient_user_id`. Names of the application's own events (`task.*`, `workflow.*`, `notification.*`, …) are refused, and so is a call without a project. The caller must hold `projects.read`. |
+| `paca.activity_record(req_ptr, req_len) → ok` | Record an activity on a task of the call's project. Its type is named the same way. The caller must hold `tasks.write`; while handling an event the activity has no author. |
 
 #### HTTP Response (used inside route handlers)
 
@@ -303,7 +314,7 @@ plugins:
 
 - WASM modules have **no filesystem access** (wazero's WASI filesystem is not mounted).
 - WASM modules have **no raw network access**; all external communication must go through host functions.
-- All DB host functions enforce **project-scope isolation** — a plugin enabled for project A cannot query project B data.
+- Core data is confined to the **project of the running call** and to what its caller may do there (see Core Data Access). A plugin's own tables are confined to its schema, not to a project: a plugin that keeps data of several projects separates them itself.
 - Plugin WASM binaries should be **signed** by the publisher. The host verifies the signature against a public key stored in the plugin manifest before loading. (v1: signature check is enforced for third-party plugins; first-party plugins bypass in dev mode.)
 - WASM execution errors are caught by wazero and converted to 500 responses; the host never panics due to a plugin crash.
 - Inbound request bodies are capped (see Resource Limits) before being handed to a plugin. Plugin SDK allocators are simple bump allocators with no bounds checking of their own, so an oversized payload would otherwise advance a plugin's allocator cursor past the end of its memory; the host always resets a plugin's allocator after each call, including on failure, so a single bad request cannot leave an instance unable to serve later ones.
