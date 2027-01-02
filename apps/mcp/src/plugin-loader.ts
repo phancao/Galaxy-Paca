@@ -3,8 +3,9 @@
  *
  * At MCP server startup this module:
  * 1. Fetches the list of enabled plugins from `GET /api/v1/plugins`.
- * 2. For each plugin that declares `manifest.mcp.remoteEntryUrl`, dynamically
- *    imports the remote entry module.
+ * 2. For each plugin that declares `manifest.mcp.remoteEntryUrl`, fetches the
+ *    entry module, checks it against the SHA-256 the API gives for it, and
+ *    imports exactly those bytes.
  * 3. Validates the module's default export against the PluginMCPEntry contract.
  * 4. Collects all tool definitions and registers dispatch mappings.
  *
@@ -12,7 +13,9 @@
  * plugin tools with core tools and route tool calls.
  */
 
+import { createHash } from "node:crypto";
 import { resolve4, resolve6 } from "node:dns/promises";
+import { readFile } from "node:fs/promises";
 import { isIPv4, isIPv6 } from "node:net";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { buildAuthHeaders, registerAuthResponse } from "./auth.js";
@@ -25,6 +28,8 @@ interface InstalledPlugin {
 	name: string;
 	version: string;
 	enabled: boolean;
+	/** SHA-256 the entry module must have; the API got it at installation. */
+	mcp_sha256?: string;
 	manifest: {
 		mcp?: {
 			remoteEntryUrl: string;
@@ -184,7 +189,12 @@ export async function loadPlugins(config: PacaConfig): Promise<PluginRegistry> {
 		// not the API service, so relative URLs must be resolved against the gateway.
 		const pluginBaseURL = config.gatewayURL ?? config.baseURL;
 		try {
-			const entry = await loadPluginEntry(plugin.name, url, pluginBaseURL);
+			const entry = await loadPluginEntry(
+				plugin.name,
+				url,
+				pluginBaseURL,
+				plugin.mcp_sha256,
+			);
 			loaded.push({ pluginId: plugin.name, entry });
 			console.error(
 				`[plugin-loader] Loaded "${plugin.name}" (${entry.tools.length} tool(s))`,
@@ -239,12 +249,22 @@ async function loadPluginEntry(
 	pluginId: string,
 	url: string,
 	baseURL: string,
+	expectedSHA256: string | undefined,
 ): Promise<PluginMCPEntry> {
-	// Dynamic import works for both file:// and https:// URLs in Node 18+.
-	// For http:// URLs (common in local dev), we fetch the source first and
-	// evaluate it via a data: URL import.
-	const importUrl = await resolveImportUrl(url, baseURL);
-	const mod = await import(importUrl);
+	if (!expectedSHA256) {
+		throw new Error("the API gives no SHA-256 for this plugin's MCP module");
+	}
+	const source = await readPluginSource(url, baseURL);
+	const actual = createHash("sha256").update(source).digest("hex");
+	if (actual !== expectedSHA256) {
+		throw new Error(
+			`MCP module has SHA-256 ${actual}, the installed one has ${expectedSHA256}`,
+		);
+	}
+	// Import the bytes just checked; the address is not read a second time.
+	const mod = await import(
+		`data:text/javascript;base64,${source.toString("base64")}`
+	);
 
 	const entry: unknown = mod.default ?? mod;
 
@@ -253,11 +273,10 @@ async function loadPluginEntry(
 }
 
 /**
- * Resolve a plugin entry URL to a form that Node.js `import()` can consume,
- * while enforcing URL safety rules:
+ * Read the source of a plugin entry module, while enforcing URL safety rules:
  *
  * - Relative / path-only URLs (e.g. `/plugins-mcp/<id>/mcp.js`) are resolved
- *   against `baseURL` so that Node's `import()` receives an absolute URL.
+ *   against `baseURL`.
  * - Only `https://`, `file://`, and `http://` (localhost-only or baseURL host)
  *   URLs are accepted.  Any other scheme is rejected.
  * - For `https://` URLs the hostname is resolved via DNS and the function
@@ -265,10 +284,8 @@ async function loadPluginEntry(
  *   (SSRF protection, similar to the API marketplace URL validator).
  * - For `http://` URLs the hostname must be localhost, a loopback address, or
  *   the same hostname as `baseURL` (trusted operator-configured gateway).
- *   The source is fetched and re-exposed as a `data:` URL because Node.js
- *   cannot `import()` plain `http://` URLs.
  */
-async function resolveImportUrl(url: string, baseURL: string): Promise<string> {
+async function readPluginSource(url: string, baseURL: string): Promise<Buffer> {
 	// Always resolve against baseURL so the URL constructor handles absolute,
 	// relative, and protocol-relative URLs correctly without fragile heuristics:
 	//   "/plugins-mcp/id/mcp.js" → "<baseURL>/plugins-mcp/id/mcp.js"
@@ -284,13 +301,13 @@ async function resolveImportUrl(url: string, baseURL: string): Promise<string> {
 	const scheme = resolved.protocol; // includes trailing ':', e.g. "https:"
 
 	if (scheme === "file:") {
-		return resolved.href;
+		return readFile(resolved);
 	}
 
 	if (scheme === "https:") {
 		// Guard against SSRF: reject hostnames that resolve to private IPs.
 		await assertNotPrivateHost(resolved.hostname);
-		return resolved.href;
+		return fetchSource(resolved);
 	}
 
 	if (scheme === "http:") {
@@ -312,24 +329,23 @@ async function resolveImportUrl(url: string, baseURL: string): Promise<string> {
 			);
 		}
 
-		// Node.js cannot import() http:// URLs — fetch source and wrap in a
-		// data: URL so import() can evaluate it without network restrictions.
-		const response = await fetch(resolved.href);
-		if (!response.ok) {
-			throw new Error(
-				`Failed to fetch plugin module from ${resolved.href}: ${response.status} ${response.statusText}`,
-			);
-		}
-		const source = await response.text();
-		// Use base64 to avoid issues with special characters in the source
-		const b64 = Buffer.from(source, "utf8").toString("base64");
-		return `data:text/javascript;base64,${b64}`;
+		return fetchSource(resolved);
 	}
 
 	throw new Error(
 		`Plugin entry URL scheme "${scheme.replace(":", "")}" is not allowed. ` +
 			`Only https://, http:// (localhost only), and file:// are permitted.`,
 	);
+}
+
+async function fetchSource(url: URL): Promise<Buffer> {
+	const response = await fetch(url);
+	if (!response.ok) {
+		throw new Error(
+			`Failed to fetch plugin module from ${url.href}: ${response.status} ${response.statusText}`,
+		);
+	}
+	return Buffer.from(await response.arrayBuffer());
 }
 
 /** Returns true if the hostname is a loopback / localhost address. */

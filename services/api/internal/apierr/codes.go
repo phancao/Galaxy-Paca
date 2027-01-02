@@ -268,6 +268,15 @@ const (
 	CodePluginAlreadyUpToDate Code = "PLUGIN_ALREADY_UP_TO_DATE"
 	// CodePluginDowngradeNotAllowed indicates the marketplace version is older than the installed version.
 	CodePluginDowngradeNotAllowed Code = "PLUGIN_DOWNGRADE_NOT_ALLOWED"
+	// CodePluginManagedByPlatform indicates that only the platform installs,
+	// changes or enables plugins on this deployment (SPA-18972).
+	CodePluginManagedByPlatform Code = "PLUGIN_MANAGED_BY_PLATFORM"
+	// CodePluginFilesNotVerified indicates a plugin whose files are not known to
+	// be the ones that were installed.
+	CodePluginFilesNotVerified Code = "PLUGIN_FILES_NOT_VERIFIED"
+	// CodePluginOutboundNotApproved indicates a plugin that declares outbound
+	// hosts nobody has approved yet; Details holds them.
+	CodePluginOutboundNotApproved Code = "PLUGIN_OUTBOUND_NOT_APPROVED"
 	// CodePayloadTooLarge indicates the request body exceeds the server's size limit.
 	CodePayloadTooLarge Code = "PAYLOAD_TOO_LARGE"
 
@@ -398,6 +407,8 @@ const (
 type Error struct {
 	Code    Code
 	Message string
+	// Details is optional data about the error that the client needs to act on.
+	Details any
 }
 
 func (e *Error) Error() string { return e.Message }

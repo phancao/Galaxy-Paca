@@ -23,10 +23,19 @@ Loop guards: events actored by a trigger principal itself are ignored
 result comment, which is attributed to the human actor but never mentions
 the agent, see the prompt contract below).
 
-Delivery semantics: AT-MOST-ONCE per stream entry. The entry is acked
-BEFORE the agent run is dispatched — a crash mid-run loses that trigger
-(the human can re-assign/re-mention), which is strictly better than a retry
-storm double-commenting on the task.
+Delivery semantics: the agent RUN is AT-MOST-ONCE per stream entry. The
+entry is acked BEFORE the run is dispatched — a crash mid-run loses that
+trigger (the human can re-assign/re-mention), which is strictly better than a
+retry storm double-commenting on the task.
+
+The token mint comes before the ack, because it changes nothing on the task
+and is safe to repeat (SPA-19048). When identity answers 429 or 5xx, or cannot
+be reached, the entry stays pending while the mint is retried: after
+``Retry-After`` when given, else a doubling wait, each wait capped at
+MINT_WAIT_MAX_S and at most MINT_ATTEMPTS tries. A stop during that wait leaves
+the entry pending; the next start takes it over (``claim_left_pending``), and
+only the consumer whose ack removes the entry starts the run. Any other answer
+(401, 403, ...) is a real refusal: dropped at once, reason logged.
 
 Environment (on top of the notify-bridge ones — PACA_VALKEY_URL,
 PACA_DATABASE_URL, PACA_PUBLIC_URL, LOG_LEVEL):
@@ -56,6 +65,8 @@ import threading
 import time
 import uuid as uuidlib
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Optional
 
 import main as bridge_lib
@@ -98,6 +109,70 @@ WHERE u.id = %s::uuid AND u.deleted_at IS NULL
 """
 
 COMMENT_SNIPPET_MAX = 600
+
+# Identity counts token issues per minute, so one capped wait always reaches
+# the next window. Without Retry-After: 5+10+20+40+60 s, enough to outlast an
+# identity restart.
+MINT_ATTEMPTS = 6
+MINT_WAIT_BASE_S = 5.0
+MINT_WAIT_MAX_S = 60.0
+MINT_REASON_MAX = 200
+
+# Entries another consumer left unacked are taken over at start only when this
+# recent: an older one would surprise the person who has long moved on.
+CLAIM_MAX_AGE_S = 900.0
+
+
+class MintUnavailable(Exception):
+    """Identity could not answer for now (429, 5xx, network) — worth retrying."""
+
+    def __init__(self, reason: str, retry_after_s: Optional[float] = None) -> None:
+        super().__init__(reason)
+        self.retry_after_s = retry_after_s
+
+
+class MintRefused(Exception):
+    """Identity said no, or cannot be asked at all — retrying changes nothing."""
+
+
+class MintInterrupted(Exception):
+    """The worker is stopping while it waits to retry the mint."""
+
+
+def parse_retry_after(value: Optional[str]) -> Optional[float]:
+    """Seconds to wait from a ``Retry-After`` header (delta-seconds or an HTTP
+    date); None when absent or unreadable."""
+    text = (value or "").strip()
+    if re.fullmatch(r"[0-9]{1,9}", text):
+        return float(text)
+    try:
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+
+
+def mint_wait_s(attempt: int, retry_after_s: Optional[float]) -> float:
+    """Wait after failed try number ``attempt`` (1-based)."""
+    if retry_after_s is None:
+        retry_after_s = MINT_WAIT_BASE_S * 2 ** (attempt - 1)
+    return min(max(retry_after_s, 1.0), MINT_WAIT_MAX_S)
+
+
+def refusal_reason(response: Any) -> str:
+    """``HTTP 403 act_as_tenant_not_member`` — identity's own error code, on
+    one line and cut short; the rest of the body is not logged."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    detail = body.get("detail", body) if isinstance(body, dict) else None
+    if isinstance(detail, dict):
+        detail = detail.get("code") or detail.get("error")
+    reason = " ".join(detail.split()) if isinstance(detail, str) else ""
+    return f"HTTP {response.status_code} {reason[:MINT_REASON_MAX]}".strip()
 
 
 @dataclass(frozen=True)
@@ -307,15 +382,16 @@ class DockTrigger(bridge_lib.Bridge):
 
     # -- AgentOps dispatch ----------------------------------------------------
 
-    def mint_actor_token(self, actor: UserRow) -> Optional[str]:
+    def mint_actor_token(self, actor: UserRow) -> str:
         """RS256 user token for the actor via identity mint (TTL capped 900s).
         sub = the actor's Vortex UUID so the AgentOps runtime lifts it as
         act_as for every paca-mcp call. No `type: service` claim — the token
         represents the human, and the runtime refuses to act-as service subs.
+
+        One try. Raises MintUnavailable (worth retrying) or MintRefused.
         """
         if not self.service_secret:
-            log.error("GALAXY_INTERNAL_SERVICE_SECRET unset — cannot mint")
-            return None
+            raise MintRefused("GALAXY_INTERNAL_SERVICE_SECRET unset")
         import httpx
 
         extra: dict[str, Any] = {}
@@ -333,26 +409,67 @@ class DockTrigger(bridge_lib.Bridge):
                       "ttl_seconds": 900, "extra": extra},
                 timeout=10.0,
             )
-        except Exception as exc:  # noqa: BLE001 — mint failure = skip trigger
-            log.error("token mint unreachable: %s", exc)
-            return None
+        except httpx.TransportError as exc:
+            raise MintUnavailable(f"identity unreachable: {type(exc).__name__}") from exc
+        except Exception as exc:  # noqa: BLE001 — e.g. a malformed identity URL
+            raise MintRefused(f"mint request not sent: {type(exc).__name__}") from exc
+        if r.status_code == 429 or r.status_code >= 500:
+            raise MintUnavailable(
+                refusal_reason(r), parse_retry_after(r.headers.get("Retry-After"))
+            )
         if r.status_code != 200:
-            log.error("token mint failed: HTTP %d", r.status_code)
-            return None
-        return (r.json() or {}).get("access_token") or None
+            raise MintRefused(refusal_reason(r))
+        try:
+            token = r.json().get("access_token")
+        except (ValueError, AttributeError):
+            token = None
+        if not token:
+            raise MintRefused("HTTP 200 without access_token")
+        return token
 
-    def run_agent(self, job: TriggerJob) -> None:
+    def wait_or_stop(self, seconds: float) -> None:
+        """Sleep while keeping the heartbeat fresh; MintInterrupted on stop."""
+        deadline = time.monotonic() + seconds
+        while True:
+            if self.stopping:
+                raise MintInterrupted()
+            self.beat()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(remaining, 1.0))
+
+    def obtain_actor_token(self, job: TriggerJob) -> Optional[str]:
+        """Mint with bounded retries. None = give up on this trigger (logged
+        at ERROR); MintInterrupted = stopping, the entry must stay pending."""
+        what = f"{job.kind} {job.task.human_ref} by {job.actor.username}"
+        for attempt in range(1, MINT_ATTEMPTS + 1):
+            self.beat()
+            try:
+                return self.mint_actor_token(job.actor)
+            except MintRefused as exc:
+                log.error("trigger dropped (%s): token mint refused: %s", what, exc)
+                return None
+            except MintUnavailable as exc:
+                if attempt == MINT_ATTEMPTS:
+                    log.error(
+                        "trigger dropped (%s): token mint still failing after "
+                        "%d attempts: %s", what, attempt, exc,
+                    )
+                    return None
+                wait_s = mint_wait_s(attempt, exc.retry_after_s)
+                log.warning(
+                    "trigger kept (%s): token mint attempt %d/%d failed: %s — "
+                    "retrying in %.0fs", what, attempt, MINT_ATTEMPTS, exc, wait_s,
+                )
+                self.wait_or_stop(wait_s)
+        return None
+
+    def run_agent(self, job: TriggerJob, token: str) -> None:
         """Resolve the paca assistant, stream one chat turn, log the outcome.
         Mirrors the Teams-bot glue (agentops routers/teams_bot.py)."""
         import httpx
 
-        token = self.mint_actor_token(job.actor)
-        if not token:
-            log.error(
-                "trigger dropped (%s %s by %s): no actor token",
-                job.kind, job.task.human_ref, job.actor.username,
-            )
-            return
         headers = {"Authorization": f"Bearer {token}",
                    "Content-Type": "application/json"}
         # Stable thread per task+actor: re-assignments/mentions of the same
@@ -433,6 +550,29 @@ class DockTrigger(bridge_lib.Bridge):
             except redis.ResponseError as exc:
                 if "BUSYGROUP" not in str(exc):
                     raise
+        self.claim_left_pending()
+
+    def claim_left_pending(self) -> None:
+        """Take over entries a stopped worker left unacked. The consumer name
+        follows the container hostname, which changes with every deploy, so the
+        pending sweep alone would never see them. Best effort."""
+        # Entry ids start with their creation time in ms. Bounding the range
+        # itself keeps old leftovers from using up READ_COUNT.
+        oldest = f"{int((time.time() - CLAIM_MAX_AGE_S) * 1000)}-0"
+        for stream in (STREAM_ASSIGNMENTS, STREAM_PLUGIN_EVENTS):
+            try:
+                ids = [
+                    e["message_id"]
+                    for e in self.paca().xpending_range(
+                        stream, CONSUMER_GROUP, oldest, "+", bridge_lib.READ_COUNT
+                    )
+                    if e["consumer"] != self.consumer
+                ]
+                if ids:
+                    self.paca().xclaim(stream, CONSUMER_GROUP, self.consumer, 0, ids)
+                    log.info("%s: took over %d unacked entrie(s)", stream, len(ids))
+            except Exception as exc:  # noqa: BLE001 — must not stop new events
+                log.warning("%s: taking over unacked entries failed: %s", stream, exc)
 
     def handle_entry(self, stream: str, entry_id: str, fields: dict[str, Any]) -> None:
         try:
@@ -448,16 +588,29 @@ class DockTrigger(bridge_lib.Bridge):
         elif stream == STREAM_PLUGIN_EVENTS and etype == TYPE_COMMENT_ADDED:
             job = self.job_from_comment(payload)
 
-        # At-most-once: ack BEFORE dispatch (see module docstring).
-        self.paca().xack(stream, CONSUMER_GROUP, entry_id)
         if job is None:
+            self.paca().xack(stream, CONSUMER_GROUP, entry_id)
             return
         log.info(
             "trigger: kind=%s task=%s (%s) actor=%s agent_user=%s",
             job.kind, job.task.human_ref, job.task.title[:60],
             job.actor.username, job.agent_username,
         )
-        self.run_agent(job)
+        try:
+            token = self.obtain_actor_token(job)
+        except MintInterrupted:
+            log.warning(
+                "%s %s: stopping while waiting for a token — left pending",
+                stream, entry_id,
+            )
+            return
+        # At-most-once run: ack BEFORE dispatch (see module docstring). An ack
+        # that removed nothing means another worker already handled the entry.
+        if not self.paca().xack(stream, CONSUMER_GROUP, entry_id):
+            log.warning("%s %s: already handled elsewhere — no run", stream, entry_id)
+            return
+        if token:
+            self.run_agent(job, token)
 
     def drain(self, start_id: str) -> int:
         resp = self.paca().xreadgroup(

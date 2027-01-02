@@ -44,6 +44,14 @@ Plugins **cannot** issue arbitrary SQL. They use typed query builders exposed by
 
 Each plugin gets a dedicated namespace in the database (`plugin_data_{pluginId}`) for its own tables. Schema migrations for plugin-owned tables are declared in the plugin manifest and run by the host during plugin installation/upgrade using a restricted migration runner.
 
+A plugin reads and writes data in that namespace only. PostgreSQL enforces it: the host creates one login role per plugin and per tenant database, which owns the plugin's schema and holds no privilege on anything else. `db_query`, `db_exec`, `storage_*` and the plugin's migrations all run on that role, with the plugin's schema as the whole `search_path`. Core data is available through the read functions below, not through SQL.
+
+- The plugin name must be lower-case letters and digits separated by `.`, `-` or `_`, and `plugin_data_{pluginId}` must fit in 63 characters. Two names that give the same schema cannot both be installed. Uninstalling keeps the schema; a plugin is not installed over a schema that is already there, so an operator has to rename or drop it first.
+- Every connection closes after its statement or transaction. Temporary tables, session settings and advisory locks do not carry over to the next call, and the role cannot create temporary tables.
+- A statement is cancelled by the host after `PLUGINS_MAX_CALL_DURATION`; a plugin's pending migrations together may take 5 minutes.
+- If the role or its schema cannot be set up, or a migration fails, the plugin is not loaded.
+- Where people sign in with Vortex, plugins load only with `DB_APP_ROLE` set.
+
 | Function | Description |
 |---|---|
 | `paca.storage_get(key_ptr, key_len, resp_ptr, max_len) → resp_len` | Get a value from the plugin's key-value store (backed by a PostgreSQL JSONB column). |
@@ -59,12 +67,23 @@ Each plugin gets a dedicated namespace in the database (`plugin_data_{pluginId}`
 | `paca.project_get(req_ptr, req_len, resp_ptr, max_len) → resp_len` | Get project metadata. |
 | `paca.members_list(req_ptr, req_len, resp_ptr, max_len) → resp_len` | List project members. |
 
+The host decides per call which project these functions may read, and never takes it from the plugin:
+
+- **Handling a request**: the project in the path of a route that declares `requirePermissions` with `scope: project`. The caller must hold `tasks.read` for tasks, `projects.read` for the project and `project.members.read` for members at the moment of the call. An agent is judged by its own permissions.
+- **Handling an event**: the project the event was recorded in. An event without a project gives access to none.
+- **`Init`, `Shutdown`, routes without a project**: none.
+
+Everything else is answered with `{"error": "not found"}`, whether it exists or not.
+
+Turning a plugin on lets it see the content of the events it subscribes to from **every project of the workspace**. Whoever approves a plugin should know this.
+
 #### Event System
 
 | Function | Description |
 |---|---|
 | `paca.event_subscribe(event_ptr, event_len) → ok` | Subscribe to a named core domain event (e.g., `task.created`, `sprint.closed`). Events are delivered at plugin startup based on manifest declarations. |
-| `paca.event_emit(req_ptr, req_len) → ok` | Emit a plugin-namespaced event (e.g., `com.paca.bdd.scenario_created`) to the Valkey Stream for consumption by the realtime service or other listeners. |
+| `paca.event_emit(req_ptr, req_len) → ok` | Send an event to the people who have the call's project open. The plugin gives a name such as `scenario_created`; the host sends `plugin.com.paca.bdd.scenario_created`, sets `project_id` and drops `recipient_user_id`. Names of the application's own events (`task.*`, `workflow.*`, `notification.*`, …) are refused, and so is a call without a project. The caller must hold `projects.read`. |
+| `paca.activity_record(req_ptr, req_len) → ok` | Record an activity on a task of the call's project. Its type is named the same way. The caller must hold `tasks.write`; while handling an event the activity has no author. |
 
 #### HTTP Response (used inside route handlers)
 
@@ -72,14 +91,28 @@ Each plugin gets a dedicated namespace in the database (`plugin_data_{pluginId}`
 |---|---|
 | `paca.http_respond(req_ptr, req_len)` | Write an HTTP response from within a registered route handler. Includes status code, headers, and body. |
 | `paca.http_request_body(resp_ptr, max_len) → resp_len` | Read the incoming HTTP request body inside a route handler. |
-| `paca.http_request_headers(resp_ptr, max_len) → resp_len` | Read incoming request headers. |
+| `paca.http_request_headers(resp_ptr, max_len) → resp_len` | Read the request headers passed on to plugins: `Content-Type`, `Accept` and `Accept-Language`. |
 | `paca.http_caller_identity(resp_ptr, max_len) → resp_len` | Read the authenticated caller's user ID and project membership (JWT claims, validated by the host). |
+
+The caller's credentials never reach a plugin: not as a header or cookie, and query parameters with a credential's name (`token`, `access_token`, `api_key` and the like) are left out. Use the caller identity instead. A `Set-Cookie` header in a plugin's response is dropped.
 
 #### Logging
 
 | Function | Description |
 |---|---|
 | `paca.log(level, msg_ptr, msg_len)` | Write a structured log entry at the given level. Entries are tagged with the plugin ID. |
+
+#### Host Configuration
+
+| Function | Description |
+|---|---|
+| `paca.config_get(key_ptr, key_len, value_ptr_ptr, value_len_ptr)` | Read a host config value listed in the manifest's `backend.allowedConfigKeys`. |
+
+Which keys plugins may ask for is fixed in the host's code: today only `PUBLIC_URL`. A manifest that lists any other key is refused at install, at update and when the plugin is loaded. The host's own secrets, `ENCRYPTION_KEY` included, are never given to a plugin.
+
+`GET /api/v1/admin/plugins/:pluginId/config` (global `users.write`) shows which keys a plugin asks for and whether each is set. The value of a secret is never returned.
+
+`GET /api/v1/plugins` is open to everyone because the web app and the MCP server load plugins from it. Callers without global `users.write` get the manifest without `backend` and `permissions`.
 
 ### Capability Permissions
 
@@ -232,7 +265,7 @@ The host calls the plugin's `Shutdown()` export before unloading. Plugins should
 
 ## Plugin-Owned Database Migrations
 
-Plugins declare SQL migration files in their bundle. Migrations are run by the host using a restricted migration runner that only allows DDL within the `plugin_data_{pluginId}` schema. The runner uses the same sequential migration pattern as the core (`000001_name.sql`, `000002_name.sql`, ...).
+Plugins declare SQL migration files in their bundle. Migrations are run by the host on the plugin's own database role, which can create and change objects in the `plugin_data_{pluginId}` schema only; a foreign key to a core table is not possible. The runner uses the same sequential migration pattern as the core (`000001_name.sql`, `000002_name.sql`, ...).
 
 Migrations are run:
 - On first plugin installation.
@@ -248,7 +281,7 @@ Each WASM module instance is constrained by `wazero`'s resource controls:
 | Memory | 64 MB per module instance |
 | CPU (via instruction counting) | Configurable; default prevents runaway loops |
 | Concurrent goroutines | N/A — WASM is single-threaded per instance |
-| DB connections | Plugins use the host's connection pool; max 5 concurrent queries per plugin |
+| DB connections | 2 per plugin in each API process, 8 per plugin and tenant database overall |
 | Inbound HTTP request body | 10 MB per request to a plugin route; larger requests are rejected with `413` before reaching the plugin |
 
 Limits are configurable via environment variables (see `services/api/.env.example`):
@@ -277,12 +310,32 @@ plugins:
     - https://cdn.example.com
 ```
 
+## Plugin Files
+
+Installing a plugin records the SHA-256 of every file of it: the WASM module, `plugin.json`, each migration, and every file of the web and MCP parts. A catalog installation takes them from the downloaded artifacts. `POST` and `PATCH /api/v1/admin/plugins` take them as `files_sha256`; `scripts/plugin-files-sha256.sh --json` prints them, to be run where the plugin was built.
+
+At start, and whenever a plugin is turned on or changed, the API reads the files, hashes the bytes it read and goes on with those bytes only if
+
+- every file matches and none was added or removed,
+- the registered manifest is the one in `plugin.json`, since that decides what the plugin may do,
+- `frontend.remoteEntryUrl` and `mcp.remoteEntryUrl` name files of the plugin itself, under `/plugins/<plugin-id>/` and `/plugins-mcp/<plugin-id>/`.
+
+Otherwise no migration runs and nothing is loaded. The log names the plugin, `GET /api/v1/plugins` lists it as not enabled, and administrators get the reason in `load_error` and on the Plugins page. Installing such a plugin answers `409 PLUGIN_FILES_NOT_VERIFIED`. Nothing is ever recorded from the files that happen to be on the server.
+
+A plugin registered before hashes were recorded needs one from the platform, in `PLUGINS_FILES_SHA256` (`name=sha256,…`, from `scripts/plugin-files-sha256.sh --digest` on a build of its source). `api plugins check` lists, for every tenant, each plugin with both sides and whether it would be loaded; it only reads.
+
+The MCP server checks the module it imports against the recorded hash. The web part is checked when the API loads the plugin.
+
+### Outbound Hosts
+
+A plugin declares the hosts it contacts in `backend.allowedOutboundDomains` (`"*"` is every host). Whoever installs it has to agree to them: without the same names in `approved_outbound_domains` the API answers `409 PLUGIN_OUTBOUND_NOT_APPROVED` with the list in `details.outbound_domains`. A new version that declares further hosts needs agreement to those.
+
 ## Security Considerations
 
 - WASM modules have **no filesystem access** (wazero's WASI filesystem is not mounted).
 - WASM modules have **no raw network access**; all external communication must go through host functions.
-- All DB host functions enforce **project-scope isolation** — a plugin enabled for project A cannot query project B data.
-- Plugin WASM binaries should be **signed** by the publisher. The host verifies the signature against a public key stored in the plugin manifest before loading. (v1: signature check is enforced for third-party plugins; first-party plugins bypass in dev mode.)
+- Core data is confined to the **project of the running call** and to what its caller may do there (see Core Data Access). A plugin's own tables are confined to its schema, not to a project: a plugin that keeps data of several projects separates them itself.
+- Only the files that were installed are loaded (see Plugin Files). Publishers' signatures are not checked: trust in a plugin comes from whoever installs it, or from the pinned catalog.
 - WASM execution errors are caught by wazero and converted to 500 responses; the host never panics due to a plugin crash.
 - Inbound request bodies are capped (see Resource Limits) before being handed to a plugin. Plugin SDK allocators are simple bump allocators with no bounds checking of their own, so an oversized payload would otherwise advance a plugin's allocator cursor past the end of its memory; the host always resets a plugin's allocator after each call, including on failure, so a single bad request cannot leave an instance unable to serve later ones.
-- Secrets (e.g., API keys the plugin needs) are stored encrypted in the host's secrets store and passed to the plugin through `paca.config_get` — never baked into the WASM binary.
+- The host gives plugins no secrets (see Host Configuration). A secret a plugin needs for itself is never baked into the WASM binary; the plugin keeps it in its own storage.

@@ -1,19 +1,23 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Paca-AI/api/internal/apierr"
 	plugindom "github.com/Paca-AI/api/internal/domain/plugin"
 	projectdom "github.com/Paca-AI/api/internal/domain/project"
 	"github.com/Paca-AI/api/internal/platform/authz"
+	"github.com/Paca-AI/api/internal/platform/database"
 	pluginrt "github.com/Paca-AI/api/internal/platform/plugin"
 	jwttoken "github.com/Paca-AI/api/internal/platform/token"
 	"github.com/Paca-AI/api/internal/transport/http/dto"
@@ -35,6 +39,8 @@ type PluginHandler struct {
 	marketplace     *pluginrt.MarketplaceClient
 	installer       *pluginrt.Installer
 	migrationRunner *pluginrt.MigrationRunner
+	// managed is true where only the platform decides which plugins run.
+	managed bool
 }
 
 // NewPluginHandler creates a PluginHandler.
@@ -67,11 +73,64 @@ func (h *PluginHandler) WithMarketplace(
 	return h
 }
 
+// WithAdminInstall says whether a workspace admin may install, upgrade, change,
+// enable or delete plugins here. Turning a plugin off is always allowed.
+func (h *PluginHandler) WithAdminInstall(allowed bool) *PluginHandler {
+	h.managed = !allowed
+	return h
+}
+
+// refuseManaged answers 403 and returns true where the platform manages plugins.
+func (h *PluginHandler) refuseManaged(w http.ResponseWriter, r *http.Request) bool {
+	if !h.managed {
+		return false
+	}
+	presenter.Error(w, r, apierr.New(apierr.CodePluginManagedByPlatform,
+		"plugins on this deployment are managed by the platform"))
+	return true
+}
+
 // -------------------------------------------------------------------------
 // PLUG-BE-10: Plugin management API
 // -------------------------------------------------------------------------
 
-// ListPlugins handles GET /api/v1/plugins.
+// forwardedRequestHeaders are the only request headers a plugin gets. Who is
+// calling reaches it as user_id, caller_id, caller_role and project_id, never as
+// the credential the caller used.
+var forwardedRequestHeaders = []string{"Content-Type", "Accept", "Accept-Language"}
+
+// credentialParams are query parameter names, lower case without separators,
+// that commonly carry a credential and are not passed on to plugins.
+var credentialParams = []string{
+	"token", "accesstoken", "refreshtoken", "idtoken", "authtoken", "bearertoken",
+	"jwt", "apikey", "xapikey", "authorization", "password", "secret", "clientsecret",
+}
+
+func isCredentialParam(name string) bool {
+	return slices.Contains(credentialParams, strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(name)))
+}
+
+// seesPluginSetup reports whether the caller administers plugins and so may see
+// how their backends are set up. Anything unclear counts as no.
+func (h *PluginHandler) seesPluginSetup(r *http.Request) bool {
+	claims := middleware.ClaimsFrom(r)
+	if claims == nil || h.authorizer == nil {
+		return false
+	}
+	userID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		return false
+	}
+	allowed, err := h.authorizer.HasPermissions(r.Context(), userID, nil, authz.PermissionUsersWrite)
+	if err != nil {
+		slog.Error("plugin list: permission check failed, answering as for a non-admin", "error", err)
+		return false
+	}
+	return allowed
+}
+
+// ListPlugins handles GET /api/v1/plugins. Callers who do not administer
+// plugins get the public part of each manifest.
 func (h *PluginHandler) ListPlugins(w http.ResponseWriter, r *http.Request) {
 	plugins, err := h.svc.ListPlugins(r.Context())
 	if err != nil {
@@ -89,15 +148,61 @@ func (h *PluginHandler) ListPlugins(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	full := h.seesPluginSetup(r)
 	items := make([]dto.PluginResponse, 0, len(plugins))
 	for _, p := range plugins {
-		items = append(items, dto.PluginResponseFromEntityWithSettings(p, settingsByPlugin[p.ID]))
+		item := dto.PluginResponseFromEntityWithSettings(p, settingsByPlugin[p.ID])
+		if p.Enabled && h.runtime != nil {
+			files := h.runtime.FilesStatus(r.Context(), *p)
+			if files.Err != nil {
+				// Its web and MCP parts must not be loaded either.
+				item.Enabled = false
+				if full {
+					item.LoadError = files.Err.Error()
+				}
+			} else if entry, err := p.Manifest.MCPEntry(); err == nil {
+				item.MCPSHA256 = files.Hashes[entry]
+			}
+		}
+		if !full {
+			item.Manifest = item.Manifest.Public()
+		}
+		items = append(items, item)
 	}
 	presenter.OK(w, r, dto.PluginListResponse{Plugins: items})
 }
 
+// GetPluginConfig handles GET /api/v1/admin/plugins/:pluginId/config: the host
+// config keys the plugin asks for. Of a secret it says only whether it is set.
+func (h *PluginHandler) GetPluginConfig(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "plugin runtime not available"))
+		return
+	}
+	id, err := parsePluginID(r)
+	if err != nil {
+		presenter.Error(w, r, err)
+		return
+	}
+	plugins, err := h.svc.ListPlugins(r.Context())
+	if err != nil {
+		presenter.Error(w, r, err)
+		return
+	}
+	for _, p := range plugins {
+		if p.ID == id {
+			presenter.OK(w, r, dto.PluginConfigResponseFromStatus(h.runtime.ConfigStatus(p.Manifest)))
+			return
+		}
+	}
+	presenter.Error(w, r, apierr.New(apierr.CodePluginNotFound, "plugin not found"))
+}
+
 // InstallPlugin handles POST /api/v1/admin/plugins.
 func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
+	if h.refuseManaged(w, r) {
+		return
+	}
 	var req dto.InstallPluginRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, err.Error()))
@@ -107,14 +212,29 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, "plugin name is required"))
 		return
 	}
+	if err := pluginrt.ValidateName(req.Name); err != nil {
+		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, err.Error()))
+		return
+	}
 	if req.Version == "" {
 		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, "version is required"))
 		return
 	}
+	if err := approveOutbound(req.Manifest, req.ApprovedOutboundDomains); err != nil {
+		presenter.Error(w, r, err)
+		return
+	}
+	finish, ok := h.createDatabase(w, r, req.Name)
+	if !ok {
+		return
+	}
+	installed := false
+	defer finish(&installed)
 	plugin, err := h.svc.InstallPlugin(r.Context(), plugindom.InstallInput{
 		Name:     req.Name,
 		Version:  req.Version,
 		Manifest: req.Manifest,
+		Files:    req.Files,
 		Enabled:  req.Enabled,
 	})
 	if err != nil {
@@ -127,7 +247,68 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	installed = true
 	presenter.Created(w, r, dto.PluginResponseFromEntity(plugin))
+}
+
+// approveOutbound refuses a manifest that declares outbound hosts approved does
+// not hold, and tells the client which, so that it can ask the person.
+func approveOutbound(manifest plugindom.PluginManifest, approved []string) error {
+	missing := manifest.UnapprovedDomains(approved)
+	if len(missing) == 0 {
+		return nil
+	}
+	err := apierr.New(apierr.CodePluginOutboundNotApproved,
+		"the plugin sends requests to hosts that were not approved: "+strings.Join(missing, ", "))
+	err.Details = map[string][]string{"outbound_domains": missing}
+	return err
+}
+
+// setupError is the answer when a plugin's migrations or its load failed.
+func setupError(what string, err error) error {
+	if errors.Is(err, pluginrt.ErrFilesNotVerified) {
+		return apierr.New(apierr.CodePluginFilesNotVerified, err.Error())
+	}
+	return apierr.New(apierr.CodeInternalError, what+": "+err.Error())
+}
+
+// artifactsError is the answer when a plugin's artifacts could not be installed.
+func artifactsError(err error) error {
+	if refusal := (*apierr.Error)(nil); errors.As(err, &refusal) {
+		return refusal
+	}
+	return apierr.New(apierr.CodeBadRequest, "failed to install plugin artifacts: "+err.Error())
+}
+
+// createDatabase gives a plugin that is about to be registered its database role
+// and schema; if it cannot, it answers the request and returns false. Otherwise
+// the caller defers finish and sets its argument once the plugin is installed:
+// without that, the new schema goes again and the installation can be retried.
+func (h *PluginHandler) createDatabase(w http.ResponseWriter, r *http.Request, name string) (finish func(installed *bool), ok bool) {
+	if h.migrationRunner == nil {
+		return func(*bool) {}, true
+	}
+	err := h.migrationRunner.Create(r.Context(), name)
+	switch {
+	case err == nil:
+		return func(installed *bool) {
+			if *installed {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+			defer cancel()
+			if err := h.migrationRunner.Discard(ctx, name); err != nil {
+				slog.Error("failed to remove the schema of a plugin that was not installed", "name", name, "error", err)
+			}
+		}, true
+	case errors.Is(err, database.ErrPluginSchemaTaken):
+		slog.Warn("plugin install refused", "name", name, "error", err)
+		presenter.Error(w, r, apierr.New(apierr.CodePluginNameTaken,
+			"this name is in use, or an earlier plugin left data under it; then whoever runs the deployment has to decide what becomes of that data"))
+	default:
+		presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "failed to set up the plugin's database role: "+err.Error()))
+	}
+	return nil, false
 }
 
 // runMigrationsAndLoad runs any pending migrations for plugin and, if it is
@@ -136,9 +317,9 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 // error response, and returns false; returns true on success.
 func (h *PluginHandler) runMigrationsAndLoad(w http.ResponseWriter, r *http.Request, plugin *plugindom.Plugin, onFailure func()) bool {
 	if h.migrationRunner != nil {
-		if err := h.migrationRunner.Run(r.Context(), plugin.Name); err != nil {
+		if err := h.migrationRunner.Run(r.Context(), *plugin); err != nil {
 			onFailure()
-			presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "failed to run plugin migrations: "+err.Error()))
+			presenter.Error(w, r, setupError("failed to run plugin migrations", err))
 			return false
 		}
 	}
@@ -146,7 +327,7 @@ func (h *PluginHandler) runMigrationsAndLoad(w http.ResponseWriter, r *http.Requ
 	if plugin.Enabled && h.runtime != nil {
 		if err := h.runtime.Load(r.Context(), *plugin); err != nil {
 			onFailure()
-			presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "failed to load plugin runtime: "+err.Error()))
+			presenter.Error(w, r, setupError("failed to load plugin runtime", err))
 			return false
 		}
 	}
@@ -172,6 +353,9 @@ func (h *PluginHandler) ListMarketplacePlugins(w http.ResponseWriter, r *http.Re
 
 // InstallMarketplacePlugin handles POST /api/v1/admin/plugins/marketplace/install.
 func (h *PluginHandler) InstallMarketplacePlugin(w http.ResponseWriter, r *http.Request) {
+	if h.refuseManaged(w, r) {
+		return
+	}
 	if h.marketplace == nil || h.installer == nil {
 		presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "marketplace installer not configured"))
 		return
@@ -193,15 +377,23 @@ func (h *PluginHandler) InstallMarketplacePlugin(w http.ResponseWriter, r *http.
 		return
 	}
 
-	manifest, err := h.installer.Install(r.Context(), *entry)
+	finish, ok := h.createDatabase(w, r, entry.Name)
+	if !ok {
+		return
+	}
+	success := false
+	defer func() { finish(&success) }()
+
+	manifest, files, err := h.installer.Install(r.Context(), *entry, func(m plugindom.PluginManifest) error {
+		return approveOutbound(m, req.ApprovedOutboundDomains)
+	})
 	if err != nil {
-		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, "failed to install plugin artifacts: "+err.Error()))
+		presenter.Error(w, r, artifactsError(err))
 		return
 	}
 
 	// Ensure downloaded artifacts are cleaned up if any subsequent step fails.
 	pluginName := entry.Name
-	success := false
 	defer func() {
 		if !success {
 			if uninstallErr := h.installer.Uninstall(pluginName); uninstallErr != nil {
@@ -219,6 +411,7 @@ func (h *PluginHandler) InstallMarketplacePlugin(w http.ResponseWriter, r *http.
 		Name:     entry.Name,
 		Version:  entry.Version,
 		Manifest: manifest,
+		Files:    files,
 		Enabled:  enabled,
 	})
 	if err != nil {
@@ -248,6 +441,11 @@ func (h *PluginHandler) UpdatePlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	onlyTurnsOff := req.Enabled != nil && !*req.Enabled && req.Version == nil && req.Manifest == nil
+	if !onlyTurnsOff && h.refuseManaged(w, r) {
+		return
+	}
+
 	// Capture the pre-update state so we can roll the DB record back if
 	// migrations or the runtime reload fail below.
 	plugins, err := h.svc.ListPlugins(r.Context())
@@ -267,9 +465,18 @@ func (h *PluginHandler) UpdatePlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Manifest != nil {
+		approved := append(slices.Clone(req.ApprovedOutboundDomains), previous.Manifest.OutboundDomains()...)
+		if err := approveOutbound(*req.Manifest, approved); err != nil {
+			presenter.Error(w, r, err)
+			return
+		}
+	}
+
 	plugin, err := h.svc.UpdatePlugin(r.Context(), id, plugindom.UpdateInput{
 		Version:  req.Version,
 		Manifest: req.Manifest,
+		Files:    req.Files,
 		Enabled:  req.Enabled,
 	})
 	if err != nil {
@@ -277,20 +484,23 @@ func (h *PluginHandler) UpdatePlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rollback := func(reason, msg string) {
+	rollback := func(reason string, answer error) {
 		if _, rollbackErr := h.svc.UpdatePlugin(r.Context(), id, plugindom.UpdateInput{
 			Version:  &previous.Version,
 			Manifest: &previous.Manifest,
+			Files:    &previous.Files,
 			Enabled:  &previous.Enabled,
 		}); rollbackErr != nil {
 			slog.Error("plugin update: failed to roll back DB record", "name", previous.Name, "reason", reason, "error", rollbackErr)
 		}
-		presenter.Error(w, r, apierr.New(apierr.CodeInternalError, msg))
+		presenter.Error(w, r, answer)
 	}
 
-	if h.migrationRunner != nil {
-		if err := h.migrationRunner.Run(r.Context(), plugin.Name); err != nil {
-			rollback("migration failure", "failed to run plugin migrations: "+err.Error())
+	// A plugin that is off needs no schema yet, and turning one off must work
+	// even when its database role cannot be set up.
+	if h.migrationRunner != nil && plugin.Enabled {
+		if err := h.migrationRunner.Run(r.Context(), *plugin); err != nil {
+			rollback("migration failure", setupError("failed to run plugin migrations", err))
 			return
 		}
 	}
@@ -307,7 +517,7 @@ func (h *PluginHandler) UpdatePlugin(w http.ResponseWriter, r *http.Request) {
 				} else {
 					h.runtime.Unload(r.Context(), previous.Name)
 				}
-				rollback("runtime reload failure", "failed to reload plugin runtime: "+err.Error())
+				rollback("runtime reload failure", setupError("failed to reload plugin runtime", err))
 				return
 			}
 		} else {
@@ -324,6 +534,9 @@ func (h *PluginHandler) UpdatePlugin(w http.ResponseWriter, r *http.Request) {
 // replaces all artifacts, runs any new migrations, updates the DB record, and
 // reloads the plugin in the WASM runtime.
 func (h *PluginHandler) UpgradeMarketplacePlugin(w http.ResponseWriter, r *http.Request) {
+	if h.refuseManaged(w, r) {
+		return
+	}
 	if h.marketplace == nil || h.installer == nil {
 		presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "marketplace installer not configured"))
 		return
@@ -332,6 +545,12 @@ func (h *PluginHandler) UpgradeMarketplacePlugin(w http.ResponseWriter, r *http.
 	id, err := parsePluginID(r)
 	if err != nil {
 		presenter.Error(w, r, err)
+		return
+	}
+	// The body is optional: it only carries what the person agrees to.
+	var req dto.UpgradeMarketplacePluginRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, err.Error()))
 		return
 	}
 
@@ -380,20 +599,16 @@ func (h *PluginHandler) UpgradeMarketplacePlugin(w http.ResponseWriter, r *http.
 	}
 
 	// Download and overwrite existing artifacts.
-	manifest, err := h.installer.Install(r.Context(), *entry)
+	approved := append(slices.Clone(req.ApprovedOutboundDomains), installed.Manifest.OutboundDomains()...)
+	manifest, files, err := h.installer.Install(r.Context(), *entry, func(m plugindom.PluginManifest) error {
+		if m.Version != entry.Version {
+			return apierr.New(apierr.CodeBadRequest, fmt.Sprintf(
+				"downloaded plugin manifest version %q does not match marketplace version %q", m.Version, entry.Version))
+		}
+		return approveOutbound(m, approved)
+	})
 	if err != nil {
-		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, "failed to install plugin artifacts: "+err.Error()))
-		return
-	}
-	if manifest.Version != entry.Version {
-		presenter.Error(w, r, apierr.New(
-			apierr.CodeBadRequest,
-			fmt.Sprintf(
-				"downloaded plugin manifest version %q does not match marketplace version %q",
-				manifest.Version,
-				entry.Version,
-			),
-		))
+		presenter.Error(w, r, artifactsError(err))
 		return
 	}
 
@@ -436,27 +651,28 @@ func (h *PluginHandler) UpgradeMarketplacePlugin(w http.ResponseWriter, r *http.
 		}
 	}
 
+	newVersion := entry.Version
+	runtimePlugin := *current
+	runtimePlugin.Version = newVersion
+	runtimePlugin.Manifest = manifest
+	runtimePlugin.Files = files
+
 	// Run any new migrations introduced by the upgraded version (idempotent).
 	if h.migrationRunner != nil {
-		if err := h.migrationRunner.Run(r.Context(), installed.Name); err != nil {
+		if err := h.migrationRunner.Run(r.Context(), runtimePlugin); err != nil {
 			cleanupArtifacts("migration failure")
-			presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "failed to run plugin migrations: "+err.Error()))
+			presenter.Error(w, r, setupError("failed to run plugin migrations", err))
 			return
 		}
 	}
 
-	newVersion := entry.Version
-
 	// Reload the WASM runtime with the new binary before persisting the new
 	// version so the DB only advances once the upgraded module is actually live.
-	runtimePlugin := *current
-	runtimePlugin.Version = newVersion
-	runtimePlugin.Manifest = manifest
 	if runtimePlugin.Enabled && h.runtime != nil {
 		if err := h.runtime.Load(r.Context(), runtimePlugin); err != nil {
 			cleanupArtifacts("runtime reload failure")
 			slog.Error("plugin upgrade: failed to reload runtime", "name", runtimePlugin.Name, "error", err)
-			presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "artifacts upgraded but runtime reload failed: "+err.Error()))
+			presenter.Error(w, r, setupError("artifacts upgraded but runtime reload failed", err))
 			return
 		}
 	}
@@ -466,6 +682,7 @@ func (h *PluginHandler) UpgradeMarketplacePlugin(w http.ResponseWriter, r *http.
 	updated, err := h.svc.UpdatePlugin(r.Context(), id, plugindom.UpdateInput{
 		Version:  &newVersion,
 		Manifest: &manifest,
+		Files:    &files,
 	})
 	if err != nil {
 		if current.Enabled && h.runtime != nil {
@@ -483,6 +700,9 @@ func (h *PluginHandler) UpgradeMarketplacePlugin(w http.ResponseWriter, r *http.
 
 // DeletePlugin handles DELETE /api/v1/admin/plugins/:pluginId.
 func (h *PluginHandler) DeletePlugin(w http.ResponseWriter, r *http.Request) {
+	if h.refuseManaged(w, r) {
+		return
+	}
 	id, err := parsePluginID(r)
 	if err != nil {
 		presenter.Error(w, r, err)
@@ -669,11 +889,11 @@ func (h *PluginHandler) ProxyRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build flattened headers map (first value per header name).
-	headers := make(map[string]string, len(r.Header))
-	for k, vs := range r.Header {
-		if len(vs) > 0 {
-			headers[k] = vs[0]
+	// Flattened (first value per name), and only the headers plugins may see.
+	headers := make(map[string]string, len(forwardedRequestHeaders))
+	for _, k := range forwardedRequestHeaders {
+		if v := r.Header.Get(k); v != "" {
+			headers[k] = v
 		}
 	}
 
@@ -682,7 +902,7 @@ func (h *PluginHandler) ProxyRequest(w http.ResponseWriter, r *http.Request) {
 	rawQuery := r.URL.Query()
 	query := make(map[string]string, len(rawQuery))
 	for k, vs := range rawQuery {
-		if len(vs) > 0 {
+		if len(vs) > 0 && !isCredentialParam(k) {
 			query[k] = vs[0]
 		}
 	}
@@ -697,6 +917,9 @@ func (h *PluginHandler) ProxyRequest(w http.ResponseWriter, r *http.Request) {
 		CallerRole: callerRole,
 		Headers:    headers,
 		Body:       bodyBytes,
+	}
+	if agentID, ok := middleware.AgentIDFromRequest(r); ok {
+		req.AgentID = agentID
 	}
 
 	// Attach request to context for HTTP host functions.
@@ -746,7 +969,8 @@ func (h *PluginHandler) ProxyRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for k, v := range pluginResp.Headers {
-		if !strings.EqualFold(k, "Content-Type") {
+		// Cookies on this origin are the application's own.
+		if !strings.EqualFold(k, "Content-Type") && !strings.EqualFold(k, "Set-Cookie") {
 			w.Header().Set(k, v)
 		}
 	}

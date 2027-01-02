@@ -3,6 +3,8 @@ package plugin
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -83,24 +85,30 @@ func loadPoisonPluginWithLogger(t *testing.T, limits ResourceLimits, log *slog.L
 		t.Fatalf("read fixture: %v", err)
 	}
 
+	manifest := plugindom.PluginManifest{ID: testPluginName, Backend: &plugindom.BackendManifest{}}
+	manifestBytes, err := manifest.MarshalManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	pluginDir := filepath.Join(dir, testPluginName)
 	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
 		t.Fatalf("mkdir fixture plugin dir: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(pluginDir, "backend.wasm"), wasmBytes, 0o644); err != nil {
-		t.Fatalf("write fixture wasm: %v", err)
+	for name, data := range map[string][]byte{"backend.wasm": wasmBytes, "plugin.json": manifestBytes} {
+		if err := os.WriteFile(filepath.Join(pluginDir, name), data, 0o644); err != nil {
+			t.Fatalf("write fixture: %v", err)
+		}
 	}
 
 	store := &Store{cfg: StoreConfig{Store: "local", WASMDir: dir}}
-	rt := NewRuntime(store, HostServices{}, limits, log)
+	rt := NewRuntime(store, HostServices{PluginDB: lazyPluginDB{}}, limits, log)
 
 	p := plugindom.Plugin{
-		Name:    testPluginName,
-		Enabled: true,
-		Manifest: plugindom.PluginManifest{
-			Backend: &plugindom.BackendManifest{},
-		},
+		Name:     testPluginName,
+		Enabled:  true,
+		Manifest: manifest,
+		Files:    plugindom.FileHashes{plugindom.FileWASM: sumOf(wasmBytes), plugindom.FileManifest: sumOf(manifestBytes)},
 	}
 	ctx := context.Background()
 	if err := rt.Load(ctx, p); err != nil {
@@ -108,6 +116,42 @@ func loadPoisonPluginWithLogger(t *testing.T, limits ResourceLimits, log *slog.L
 	}
 	t.Cleanup(func() { rt.Unload(ctx, testPluginName) })
 	return rt
+}
+
+// lazyPluginDB hands out a pool that never connects: the poison plugin runs no SQL.
+type lazyPluginDB struct{}
+
+func (lazyPluginDB) Open(context.Context, string, string) (*sql.DB, error) {
+	return sql.Open("pgx", "postgres://nobody@127.0.0.1:1/none")
+}
+
+func (lazyPluginDB) Create(context.Context, string, string) error { return nil }
+
+func (lazyPluginDB) Adopt(context.Context, string, string) error { return nil }
+
+// TestLoad_WithoutPluginDatabase_Refused: a plugin is never loaded without a
+// connection of its own, and never under a name that is not a plugin name.
+func TestLoad_WithoutPluginDatabase_Refused(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx := context.Background()
+
+	rt := NewRuntime(nil, HostServices{DB: new(sql.DB)}, DefaultResourceLimits(), log)
+	if err := rt.Load(ctx, plugindom.Plugin{Name: testPluginName, Enabled: true}); !errors.Is(err, ErrNoPluginDatabase) {
+		t.Errorf("load without a plugin database: %v, want ErrNoPluginDatabase", err)
+	}
+	if err := NewMigrationRunner(nil, nil, log).Run(ctx, plugindom.Plugin{Name: testPluginName}); !errors.Is(err, ErrNoPluginDatabase) {
+		t.Errorf("migrate without a plugin database: %v, want ErrNoPluginDatabase", err)
+	}
+
+	rt = NewRuntime(nil, HostServices{PluginDB: lazyPluginDB{}}, DefaultResourceLimits(), log)
+	for _, name := range []string{"", "..", "a/b", "../a", "Com.Paca.X", "a b", `a"b`, ".a", "a.", "a..b"} {
+		if err := rt.Load(ctx, plugindom.Plugin{Name: name, Enabled: true}); err == nil {
+			t.Errorf("name %q was accepted", name)
+		}
+	}
+	if n := len(rt.LoadedNames()); n != 0 {
+		t.Errorf("%d plugins loaded, want none", n)
+	}
 }
 
 // instanceFor looks up the loaded poison-plugin instance directly, for tests

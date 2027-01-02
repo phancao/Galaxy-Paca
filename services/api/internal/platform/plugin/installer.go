@@ -4,10 +4,12 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -42,158 +44,151 @@ func NewInstaller(backendDir, frontendDir, mcpDir string, httpClient *http.Clien
 }
 
 // Install downloads, validates, and installs artifacts for one plugin.
-// It returns the parsed plugin manifest used for DB registration.
-func (i *Installer) Install(ctx context.Context, item MarketplacePlugin) (plugindom.PluginManifest, error) {
+// It returns the parsed plugin manifest and the hash of every installed file,
+// both for the DB registration.
+//
+// The files are first laid out in a temporary directory. approve, when given,
+// sees the manifest before anything in the stores changes and can refuse; its
+// error is returned as it is. The stores then hold this version's files only.
+func (i *Installer) Install(
+	ctx context.Context, item MarketplacePlugin, approve func(plugindom.PluginManifest) error,
+) (plugindom.PluginManifest, plugindom.FileHashes, error) {
+	fail := func(what string, err error) (plugindom.PluginManifest, plugindom.FileHashes, error) {
+		return plugindom.PluginManifest{}, nil, fmt.Errorf("%s: %w", what, err)
+	}
+	artifacts := item.Artifacts
+	given := func(url string) bool { return strings.TrimSpace(url) != "" }
 	if strings.TrimSpace(i.backendDir) == "" {
-		return plugindom.PluginManifest{}, fmt.Errorf("plugin backend directory is not configured")
+		return fail("install", errors.New("plugin backend directory is not configured"))
 	}
 	if strings.TrimSpace(i.frontendDir) == "" {
-		return plugindom.PluginManifest{}, fmt.Errorf("plugin frontend directory is not configured")
+		return fail("install", errors.New("plugin frontend directory is not configured"))
+	}
+	if given(artifacts.MCPTarGzURL) && strings.TrimSpace(i.mcpDir) == "" {
+		return fail("install", errors.New("plugin MCP directory is not configured (PLUGINS_MCP_DIR)"))
 	}
 
 	tmpRoot, err := os.MkdirTemp("", "paca-plugin-install-*")
 	if err != nil {
-		return plugindom.PluginManifest{}, fmt.Errorf("create temp dir: %w", err)
+		return fail("create temp dir", err)
 	}
 	defer func() { _ = os.RemoveAll(tmpRoot) }()
 
-	backendExtract := filepath.Join(tmpRoot, "backend")
-	frontendExtract := filepath.Join(tmpRoot, "frontend")
-	migrationsExtract := filepath.Join(tmpRoot, "migrations")
-	manifestExtract := filepath.Join(tmpRoot, "manifest")
-	mcpExtract := filepath.Join(tmpRoot, "mcp")
-
-	if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.ManifestTarGzURL, manifestExtract); err != nil {
-		return plugindom.PluginManifest{}, fmt.Errorf("download manifest: %w", err)
-	}
-	if strings.TrimSpace(item.Artifacts.BackendTarGzURL) != "" {
-		if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.BackendTarGzURL, backendExtract); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("download backend: %w", err)
+	// Every download is checked before the first file is put in place.
+	extracted := func(part string) string { return filepath.Join(tmpRoot, "extracted", part) }
+	for _, a := range []struct{ part, url, sum string }{
+		{"manifest", artifacts.ManifestTarGzURL, artifacts.ManifestTarGzSHA256},
+		{"backend", artifacts.BackendTarGzURL, artifacts.BackendTarGzSHA256},
+		{"frontend", artifacts.FrontendTarGzURL, artifacts.FrontendTarGzSHA256},
+		{"migrations", artifacts.MigrationsTarGzURL, artifacts.MigrationsTarGzSHA256},
+		{"mcp", artifacts.MCPTarGzURL, artifacts.MCPTarGzSHA256},
+	} {
+		if a.part != "manifest" && !given(a.url) {
+			continue
 		}
-	}
-	if strings.TrimSpace(item.Artifacts.FrontendTarGzURL) != "" {
-		if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.FrontendTarGzURL, frontendExtract); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("download frontend: %w", err)
-		}
-	}
-	if strings.TrimSpace(item.Artifacts.MigrationsTarGzURL) != "" {
-		if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.MigrationsTarGzURL, migrationsExtract); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("download migrations: %w", err)
+		if err := i.downloadAndExtractTarGz(ctx, a.url, a.sum, extracted(a.part)); err != nil {
+			return fail("download "+a.part, err)
 		}
 	}
 
-	manifestPath, err := findFirstFile(manifestExtract, func(path string) bool {
+	manifestPath, err := findFirstFile(extracted("manifest"), func(path string) bool {
 		return filepath.Base(path) == "plugin.json"
 	})
 	if err != nil {
-		return plugindom.PluginManifest{}, fmt.Errorf("resolve plugin.json: %w", err)
+		return fail("resolve plugin.json", err)
 	}
 
-	manifestBytes, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return plugindom.PluginManifest{}, fmt.Errorf("read plugin.json: %w", err)
+	// Lay the files out as the stores will hold them.
+	staged := StoreConfig{
+		Store:       "local",
+		WASMDir:     filepath.Join(tmpRoot, "staged", "backend"),
+		FrontendDir: filepath.Join(tmpRoot, "staged", "frontend"),
+		MCPDir:      filepath.Join(tmpRoot, "staged", "mcp"),
 	}
-	var manifest plugindom.PluginManifest
-	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
-		return plugindom.PluginManifest{}, fmt.Errorf("parse plugin.json: %w", err)
+	backend := filepath.Join(staged.WASMDir, item.Name)
+	if err := copyFile(manifestPath, filepath.Join(backend, "plugin.json")); err != nil {
+		return fail("stage plugin.json", err)
 	}
-	if manifest.ID != item.Name {
-		return plugindom.PluginManifest{}, fmt.Errorf("manifest id %q does not match catalog name %q", manifest.ID, item.Name)
-	}
-
-	backendPluginDir := filepath.Join(i.backendDir, item.Name)
-	frontendPluginDir := filepath.Join(i.frontendDir, item.Name)
-
-	// Backend WASM — optional.
-	if strings.TrimSpace(item.Artifacts.BackendTarGzURL) != "" {
-		backendWASM, err := findFirstFile(backendExtract, func(path string) bool {
+	if given(artifacts.BackendTarGzURL) {
+		wasm, err := findFirstFile(extracted("backend"), func(path string) bool {
 			return strings.HasSuffix(strings.ToLower(filepath.Base(path)), ".wasm")
 		})
 		if err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("resolve .wasm file: %w", err)
+			return fail("resolve .wasm file", err)
 		}
-		if err := os.MkdirAll(backendPluginDir, 0o755); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("mkdir backend plugin dir: %w", err)
-		}
-		if err := copyFile(backendWASM, filepath.Join(backendPluginDir, "backend.wasm")); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("write backend.wasm: %w", err) //nolint:govet
-		}
-		if err := copyFile(manifestPath, filepath.Join(backendPluginDir, "plugin.json")); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("write plugin.json: %w", err)
+		if err := copyFile(wasm, filepath.Join(backend, "backend.wasm")); err != nil {
+			return fail("stage backend.wasm", err)
 		}
 	}
-
-	// Migrations — optional.
-	if strings.TrimSpace(item.Artifacts.MigrationsTarGzURL) != "" {
-		if err := os.MkdirAll(backendPluginDir, 0o755); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("mkdir backend plugin dir: %w", err)
-		}
-		migrationsDst := filepath.Join(backendPluginDir, "migrations")
-		if err := os.RemoveAll(migrationsDst); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("clear migrations dir: %w", err)
-		}
-		if err := os.MkdirAll(migrationsDst, 0o755); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("mkdir migrations dir: %w", err)
-		}
-		migrationFiles, err := findAllFiles(migrationsExtract, func(path string) bool {
+	if given(artifacts.MigrationsTarGzURL) {
+		files, err := findAllFiles(extracted("migrations"), func(path string) bool {
 			return strings.HasSuffix(strings.ToLower(path), ".sql")
 		})
 		if err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("list migration files: %w", err)
+			return fail("list migration files", err)
 		}
-		for _, path := range migrationFiles {
-			if err := copyFile(path, filepath.Join(migrationsDst, filepath.Base(path))); err != nil {
-				return plugindom.PluginManifest{}, fmt.Errorf("copy migration %q: %w", filepath.Base(path), err)
+		for _, file := range files {
+			if err := copyFile(file, filepath.Join(backend, "migrations", filepath.Base(file))); err != nil {
+				return fail("stage migration "+filepath.Base(file), err)
 			}
 		}
 	}
-
-	// Frontend bundle — optional.
-	if strings.TrimSpace(item.Artifacts.FrontendTarGzURL) != "" {
-		frontendContentRoot, err := resolveSingleRootDir(frontendExtract)
+	for _, t := range []struct{ part, url, root string }{
+		{"frontend", artifacts.FrontendTarGzURL, staged.FrontendDir},
+		{"mcp", artifacts.MCPTarGzURL, staged.MCPDir},
+	} {
+		if !given(t.url) {
+			continue
+		}
+		content, err := resolveSingleRootDir(extracted(t.part))
 		if err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("resolve frontend content root: %w", err)
+			return fail("resolve "+t.part+" content root", err)
 		}
-		if err := os.MkdirAll(i.frontendDir, 0o755); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("mkdir frontend root: %w", err)
-		}
-		if err := os.RemoveAll(frontendPluginDir); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("clear frontend dir: %w", err)
-		}
-		if err := copyDir(frontendContentRoot, frontendPluginDir); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("copy frontend bundle: %w", err)
+		if err := copyDir(content, filepath.Join(t.root, item.Name)); err != nil {
+			return fail("stage "+t.part, err)
 		}
 	}
 
-	// MCP bundle — optional, installed to a dedicated mcp store served at /plugins-mcp/.
-	if strings.TrimSpace(item.Artifacts.MCPTarGzURL) != "" {
-		if strings.TrimSpace(i.mcpDir) == "" {
-			return plugindom.PluginManifest{}, fmt.Errorf("plugin MCP directory is not configured (PLUGINS_MCP_DIR)")
-		}
-		if err := i.downloadAndExtractTarGz(ctx, item.Artifacts.MCPTarGzURL, mcpExtract); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("download mcp: %w", err)
-		}
-		mcpContentRoot, err := resolveSingleRootDir(mcpExtract)
-		if err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("resolve mcp content root: %w", err)
-		}
-		mcpPluginDir := filepath.Join(i.mcpDir, item.Name)
-		if err := os.MkdirAll(i.mcpDir, 0o755); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("mkdir mcp root: %w", err)
-		}
-		if err := os.RemoveAll(mcpPluginDir); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("clear mcp dir: %w", err)
-		}
-		if err := copyDir(mcpContentRoot, mcpPluginDir); err != nil {
-			return plugindom.PluginManifest{}, fmt.Errorf("copy mcp bundle: %w", err)
+	pkg, err := (&Store{cfg: staged}).ReadPackage(ctx, item.Name)
+	if err != nil {
+		return fail("hash the files", err)
+	}
+	manifest, err := plugindom.UnmarshalManifest(pkg.Manifest)
+	if err != nil {
+		return fail("parse plugin.json", err)
+	}
+	if manifest.ID != item.Name {
+		return fail("plugin.json", fmt.Errorf("manifest id %q does not match catalog name %q", manifest.ID, item.Name))
+	}
+	if approve != nil {
+		if err := approve(manifest); err != nil {
+			return plugindom.PluginManifest{}, nil, err
 		}
 	}
 
+	for _, t := range []struct{ part, from, to string }{
+		{"backend", staged.WASMDir, i.backendDir},
+		{"frontend", staged.FrontendDir, i.frontendDir},
+		{"mcp", staged.MCPDir, i.mcpDir},
+	} {
+		if strings.TrimSpace(t.to) == "" {
+			continue
+		}
+		from, to := filepath.Join(t.from, item.Name), filepath.Join(t.to, item.Name)
+		if err := os.RemoveAll(to); err != nil {
+			return fail("clear the "+t.part+" store", err)
+		}
+		if _, err := os.Stat(from); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err := copyDir(from, to); err != nil {
+			return fail("install "+t.part, err)
+		}
+	}
 	if i.log != nil {
-		i.log.Info("plugin artifacts installed", "name", item.Name, "backend_dir", backendPluginDir, "frontend_dir", frontendPluginDir)
+		i.log.Info("plugin artifacts installed", "name", item.Name, "files_sha256", pkg.Hashes.Digest())
 	}
-
-	return manifest, nil
+	return manifest, pkg.Hashes, nil
 }
 
 // Uninstall removes all installed files for a plugin from the backend,
@@ -226,7 +221,9 @@ func (i *Installer) Uninstall(name string) error {
 	return nil
 }
 
-func (i *Installer) downloadAndExtractTarGz(ctx context.Context, url, dest string) error {
+// downloadAndExtractTarGz fetches url and unpacks it into dest. When wantSHA256
+// is given the whole file must match it before anything is unpacked.
+func (i *Installer) downloadAndExtractTarGz(ctx context.Context, url, wantSHA256, dest string) error {
 	if strings.TrimSpace(url) == "" {
 		return fmt.Errorf("artifact URL is empty")
 	}
@@ -251,9 +248,26 @@ func (i *Installer) downloadAndExtractTarGz(ctx context.Context, url, dest strin
 
 	// Limit download size to 100MB
 	const maxDownloadSize = 100 * 1024 * 1024
-	downloadLimitReader := io.LimitReader(resp.Body, maxDownloadSize)
+	archive, err := os.CreateTemp(filepath.Dir(dest), "artifact-*.tar.gz")
+	if err != nil {
+		return fmt.Errorf("create artifact file: %w", err)
+	}
+	defer func() {
+		_ = archive.Close()
+		_ = os.Remove(archive.Name())
+	}()
+	sum := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(archive, sum), io.LimitReader(resp.Body, maxDownloadSize)); err != nil {
+		return fmt.Errorf("download artifact: %w", err)
+	}
+	if got := hex.EncodeToString(sum.Sum(nil)); wantSHA256 != "" && !strings.EqualFold(got, strings.TrimSpace(wantSHA256)) {
+		return fmt.Errorf("artifact SHA-256 is %s, the catalog says %s", got, wantSHA256)
+	}
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("read artifact: %w", err)
+	}
 
-	if err := untarGz(downloadLimitReader, dest, maxDownloadSize); err != nil {
+	if err := untarGz(archive, dest, maxDownloadSize); err != nil {
 		return fmt.Errorf("extract artifact: %w", err)
 	}
 	return nil

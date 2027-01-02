@@ -288,6 +288,13 @@ else
     print_info "No mcp directory found — skipping MCP bundle (plugin has no MCP tools)"
 fi
 
+# The hashes of these files go into the registration; the API loads nothing else.
+FILES_SHA256=$("$PACA_DIR/scripts/plugin-files-sha256.sh" --json "$BACKEND_DIR" "$FRONTEND_DIR" "$MCP_DIR")
+OUTBOUND_DOMAINS=$(jq -c '.backend.allowedOutboundDomains // []' "$PLUGIN_DIR/plugin.json")
+if [[ "$OUTBOUND_DOMAINS" != "[]" ]]; then
+    print_info "This plugin may send requests to: $OUTBOUND_DOMAINS (installing it approves them)"
+fi
+
 # Install plugin via API
 if [[ "$SKIP_INSTALL" = false ]]; then
     # Validate API key is provided
@@ -377,7 +384,7 @@ if [[ "$SKIP_INSTALL" = false ]]; then
             UPDATE_RESPONSE=$(curl -s -X PATCH "${API_ENDPOINT}/admin/plugins/${PLUGIN_UUID}" \
                 -H "${AUTH_HEADER}" \
                 -H "Content-Type: application/json" \
-                -d "{\"version\":\"${PLUGIN_VERSION}\",\"manifest\":${MANIFEST},\"enabled\":true}" \
+                -d "{\"version\":\"${PLUGIN_VERSION}\",\"manifest\":${MANIFEST},\"files_sha256\":${FILES_SHA256},\"approved_outbound_domains\":${OUTBOUND_DOMAINS},\"enabled\":true}" \
                 -w "\n%{http_code}")
             
             HTTP_CODE=$(echo "$UPDATE_RESPONSE" | tail -n1)
@@ -403,7 +410,7 @@ if [[ "$SKIP_INSTALL" = false ]]; then
         INSTALL_RESPONSE=$(curl -s -X POST "${API_ENDPOINT}/admin/plugins" \
             -H "${AUTH_HEADER}" \
             -H "Content-Type: application/json" \
-            -d "{\"name\":\"${PLUGIN_ID}\",\"version\":\"${PLUGIN_VERSION}\",\"manifest\":${MANIFEST},\"enabled\":true}" \
+            -d "{\"name\":\"${PLUGIN_ID}\",\"version\":\"${PLUGIN_VERSION}\",\"manifest\":${MANIFEST},\"files_sha256\":${FILES_SHA256},\"approved_outbound_domains\":${OUTBOUND_DOMAINS},\"enabled\":true}" \
             -w "\n%{http_code}")
         
         HTTP_CODE=$(echo "$INSTALL_RESPONSE" | tail -n1)

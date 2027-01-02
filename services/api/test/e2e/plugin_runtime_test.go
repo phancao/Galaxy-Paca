@@ -11,11 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Paca-AI/api/internal/platform/authz"
+	"github.com/Paca-AI/api/internal/platform/database"
 	pluginrt "github.com/Paca-AI/api/internal/platform/plugin"
 	jwttoken "github.com/Paca-AI/api/internal/platform/token"
 	pgRepo "github.com/Paca-AI/api/internal/repository/postgres"
@@ -107,7 +109,14 @@ func newPluginRuntimeE2EEnv(t *testing.T, limits pluginrt.ResourceLimits) *plugi
 	}
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	runtime := pluginrt.NewRuntime(store, pluginrt.HostServices{DB: db.DB, Log: log}, limits, log)
+	var dbName string
+	if err := db.QueryRowContext(env.ctx, `SELECT current_database()`).Scan(&dbName); err != nil {
+		t.Fatal(err)
+	}
+	dsn := strings.Replace(sharedPGDSN, "/testdb?", "/"+dbName+"?", 1)
+	runtime := pluginrt.NewRuntime(store, pluginrt.HostServices{
+		DB: db.DB, PluginDB: database.NewPluginDatabases(db.DB, dsn, "", log), Log: log,
+	}, limits, log)
 
 	authzStore := pgRepo.NewAuthzPermissionStore(db)
 	pluginRepo := pgRepo.NewPluginRepository(db)
@@ -235,14 +244,6 @@ func (p *pluginRuntimeE2EEnv) installAndLoad(t *testing.T, token, pluginName str
 	if err != nil {
 		t.Fatalf("read echoplugin fixture: %v", err)
 	}
-	pluginDir := filepath.Join(p.wasmDir, pluginName)
-	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
-		t.Fatalf("mkdir plugin wasm dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(pluginDir, "backend.wasm"), wasmBytes, 0o644); err != nil {
-		t.Fatalf("write plugin wasm: %v", err)
-	}
-
 	manifest := map[string]any{
 		"id":          pluginName,
 		"displayName": pluginName,
@@ -252,8 +253,10 @@ func (p *pluginRuntimeE2EEnv) installAndLoad(t *testing.T, token, pluginName str
 			"routes": routes,
 		},
 	}
+	placeBackend(t, p.wasmDir, pluginName, manifest, wasmBytes)
 	payload := map[string]any{
 		"name": pluginName, "version": "1.0.0", "manifest": manifest, "enabled": enabled,
+		"files_sha256": hashesOf(t, pluginName, p.wasmDir, "", ""),
 	}
 	resp := p.doPlugin(t, http.MethodPost, "/api/v1/admin/plugins", token, payload)
 	defer func() { _ = resp.Body.Close() }()

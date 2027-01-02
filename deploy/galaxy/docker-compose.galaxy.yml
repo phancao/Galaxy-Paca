@@ -72,9 +72,18 @@ services:
       PACA_TENANTS: ${PACA_TENANTS:-}
       # ADR-036 T2 (SPA-9343): DATABASE_URL is the OWNER's DSN, used to create
       # tenant databases and run migrations. Set DB_APP_ROLE=paca_app and the
-      # request path, workers and plugin runtime connect as that non-superuser,
-      # DML-only role, which the api provisions at start. Empty = owner, as before.
+      # request path and workers connect as that non-superuser, DML-only role,
+      # which the api provisions at start. Empty = owner, as before — and then no
+      # plugin is loaded (SPA-18972). A plugin's SQL runs on a role of its own.
       DB_APP_ROLE: ${DB_APP_ROLE:-}
+      # SPA-18972: the platform decides which plugins run. Empty = workspace
+      # admins can only turn one off. Set true while installing, then clear it.
+      PLUGINS_ADMIN_INSTALL: ${PLUGINS_ADMIN_INSTALL:-}
+      # SHA-256 of the plugin catalog this estate installs from; empty = none.
+      PLUGINS_MARKETPLACE_CATALOG_SHA256: ${PLUGINS_MARKETPLACE_CATALOG_SHA256:-}
+      # SPA-19043: name=sha256,… for plugins installed before their files were
+      # recorded; without it those are not loaded. See README.md, "Plugins".
+      PLUGINS_FILES_SHA256: ${PLUGINS_FILES_SHA256:-}
       # Password door: only registered when true. Unset = false whenever OIDC
       # is configured (break-glass by env, D7).
       AUTH_LOCAL_LOGIN_ENABLED: ${AUTH_LOCAL_LOGIN_ENABLED:-}
@@ -296,7 +305,8 @@ services:
   # (identity /internal/mint-service-token, sub = users.oidc_sub) → run the
   # AgentOps paca assistant via /api/chat/stream; the agent works the task
   # with paca_* tools and ALWAYS comments the result back. At-most-once
-  # delivery (ack-before-dispatch). Idles unless DOCK_TRIGGER_ENABLED=true.
+  # delivery (ack-before-dispatch); a token mint that fails for now (429, 5xx,
+  # network) is retried before the ack. Idles unless DOCK_TRIGGER_ENABLED=true.
   # Networks: default (valkey/postgres) + agentops-redis-net (agentops-backend
   # :8090 listens there) + galaxy_network (vortex-identity mint).
   dock-trigger:

@@ -3,6 +3,12 @@
 		"loading": "Carregando marketplace...",
 		"searchPlaceholder": "Buscar plugins",
 		"empty": "Nenhum plugin do marketplace encontrado.",
+		"managedByPlatform": "Os plugins aqui são gerenciados pela plataforma. Peça a quem a opera para instalar, atualizar ou remover.",
+		"actionFailed": "Não foi possível concluir a ação. Tente novamente.",
+		"notLoaded": "Estes plugins estão desativados porque seus arquivos não são os que foram instalados. Avise quem opera a plataforma.",
+		"outboundDomains": "Este plugin envia solicitações a servidores que ninguém aprovou ainda:",
+		"anyDomain": "Qualquer servidor",
+		"approveDomains": "Aprovar e continuar",
 		"card": {
 			"installed": "Instalado",
 			"updateAvailable": "Atualização disponível",

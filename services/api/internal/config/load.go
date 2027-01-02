@@ -3,6 +3,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -222,6 +224,22 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("config: AUTH_LOCAL_LOGIN_ENABLED: %w", err)
 	}
 
+	// Plugins run code inside this process, so where Vortex is the source of
+	// identity the platform decides what is installed, not a workspace admin.
+	pluginsManaged := oidcIssuer != "" || trustedIssuer != ""
+	pluginsAdminInstall, err := strconv.ParseBool(env("PLUGINS_ADMIN_INSTALL", strconv.FormatBool(!pluginsManaged)))
+	if err != nil {
+		return nil, fmt.Errorf("config: PLUGINS_ADMIN_INSTALL: %w", err)
+	}
+	catalogSHA256 := strings.ToLower(strings.TrimSpace(env("PLUGINS_MARKETPLACE_CATALOG_SHA256", "")))
+	if sum, err := hex.DecodeString(catalogSHA256); err != nil || (len(sum) != 0 && len(sum) != sha256.Size) {
+		errs = append(errs, fmt.Errorf("config: PLUGINS_MARKETPLACE_CATALOG_SHA256 is not a SHA-256 in hex"))
+	}
+	pluginFiles, err := parsePluginPins(env("PLUGINS_FILES_SHA256", ""))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("config: PLUGINS_FILES_SHA256: %w", err))
+	}
+
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
@@ -312,6 +330,11 @@ func Load() (*Config, error) {
 			S3Prefix:              env("PLUGINS_S3_PREFIX", "plugins"),
 			MarketplaceCatalogURL: env("PLUGINS_MARKETPLACE_CATALOG_URL", "https://raw.githubusercontent.com/Paca-AI/paca-plugins/master/catalog/plugins.json"),
 			MarketplaceTimeout:    marketplaceTimeout,
+
+			MarketplaceCatalogSHA256: catalogSHA256,
+			FilesSHA256:              pluginFiles,
+			AdminInstall:             pluginsAdminInstall,
+			Managed:                  pluginsManaged,
 			Limits: PluginLimitsConfig{
 				MaxCallDuration:     pluginMaxCallDuration,
 				MaxMemoryPages:      pluginMaxMemoryPages,
@@ -610,4 +633,24 @@ func splitCommaList(s string) []string {
 		}
 	}
 	return out
+}
+
+// parsePluginPins reads "name=sha256,name=sha256".
+func parsePluginPins(value string) (map[string]string, error) {
+	pins := map[string]string{}
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item == "" {
+			continue
+		}
+		name, sum, _ := strings.Cut(item, "=")
+		name, sum = strings.TrimSpace(name), strings.ToLower(strings.TrimSpace(sum))
+		if raw, err := hex.DecodeString(sum); name == "" || err != nil || len(raw) != sha256.Size {
+			return nil, fmt.Errorf("%q is not <plugin name>=<SHA-256 in hex>", item)
+		}
+		if _, twice := pins[name]; twice {
+			return nil, fmt.Errorf("%q is listed twice", name)
+		}
+		pins[name] = sum
+	}
+	return pins, nil
 }

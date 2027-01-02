@@ -21,8 +21,13 @@ type PluginResponse struct {
 	Manifest          plugindom.PluginManifest         `json:"manifest"`
 	ExtensionSettings []PluginExtensionSettingResponse `json:"extension_settings,omitempty"`
 	Enabled           bool                             `json:"enabled"`
-	InstalledAt       time.Time                        `json:"installed_at"`
-	UpdatedAt         time.Time                        `json:"updated_at"`
+	// LoadError tells an administrator why an enabled plugin is off: its files
+	// are not the ones that were installed.
+	LoadError string `json:"load_error,omitempty"`
+	// MCPSHA256 is the SHA-256 the file at manifest.mcp.remoteEntryUrl must have.
+	MCPSHA256   string    `json:"mcp_sha256,omitempty"`
+	InstalledAt time.Time `json:"installed_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // PluginResponseFromEntity maps a domain Plugin to its DTO.
@@ -67,6 +72,30 @@ func PluginListResponseFromEntities(plugins []*plugindom.Plugin) PluginListRespo
 	return PluginListResponse{Plugins: items}
 }
 
+// PluginConfigKeyResponse is one host config key a plugin asks for. Value is
+// left out for a secret, which shows only whether it is set.
+type PluginConfigKeyResponse struct {
+	Key      string `json:"key"`
+	Readable bool   `json:"readable"`
+	Secret   bool   `json:"secret"`
+	Set      bool   `json:"set"`
+	Value    string `json:"value,omitempty"`
+}
+
+// PluginConfigResponse is the body of GET /admin/plugins/:pluginId/config.
+type PluginConfigResponse struct {
+	Keys []PluginConfigKeyResponse `json:"keys"`
+}
+
+// PluginConfigResponseFromStatus maps the runtime's view to the DTO.
+func PluginConfigResponseFromStatus(status []pluginrt.ConfigKeyStatus) PluginConfigResponse {
+	keys := make([]PluginConfigKeyResponse, 0, len(status))
+	for _, s := range status {
+		keys = append(keys, PluginConfigKeyResponse(s))
+	}
+	return PluginConfigResponse{Keys: keys}
+}
+
 // -------------------------------------------------------------------------
 // Plugin install request (POST /admin/plugins)
 // -------------------------------------------------------------------------
@@ -79,6 +108,13 @@ type InstallPluginRequest struct {
 	Version string `json:"version" binding:"required"`
 	// Manifest is the full plugin.json content.
 	Manifest plugindom.PluginManifest `json:"manifest" binding:"required"`
+	// Files is the SHA-256 of every file of the plugin, taken where it was built
+	// (scripts/plugin-files-sha256.sh), not from the files on the server. A
+	// plugin is not loaded without it.
+	Files plugindom.FileHashes `json:"files_sha256"`
+	// ApprovedOutboundDomains names the hosts from the manifest's
+	// allowedOutboundDomains the caller agrees to.
+	ApprovedOutboundDomains []string `json:"approved_outbound_domains"`
 	// Enabled controls whether the plugin is active immediately after install.
 	Enabled bool `json:"enabled"`
 }
@@ -92,7 +128,11 @@ type InstallPluginRequest struct {
 type UpdatePluginRequest struct {
 	Version  *string                   `json:"version"`
 	Manifest *plugindom.PluginManifest `json:"manifest"`
+	Files    *plugindom.FileHashes     `json:"files_sha256"`
 	Enabled  *bool                     `json:"enabled"`
+	// ApprovedOutboundDomains names the hosts the caller agrees to, needed for
+	// those the registered manifest does not declare.
+	ApprovedOutboundDomains []string `json:"approved_outbound_domains"`
 }
 
 // -------------------------------------------------------------------------
@@ -183,4 +223,14 @@ func MarketplacePluginListResponseFromCatalog(catalog *pluginrt.MarketplaceCatal
 type InstallMarketplacePluginRequest struct {
 	Name    string `json:"name" binding:"required"`
 	Enabled *bool  `json:"enabled,omitempty"`
+	// ApprovedOutboundDomains names the hosts the plugin declares that the
+	// caller agrees to.
+	ApprovedOutboundDomains []string `json:"approved_outbound_domains"`
+}
+
+// UpgradeMarketplacePluginRequest is the optional JSON body for an upgrade.
+type UpgradeMarketplacePluginRequest struct {
+	// ApprovedOutboundDomains names the hosts the new version declares and the
+	// installed one does not, that the caller agrees to.
+	ApprovedOutboundDomains []string `json:"approved_outbound_domains"`
 }

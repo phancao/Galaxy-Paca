@@ -3,6 +3,12 @@
 		"loading": "Đang tải chợ plugin...",
 		"searchPlaceholder": "Tìm kiếm plugin",
 		"empty": "Không tìm thấy plugin nào trong chợ.",
+		"managedByPlatform": "Plugin ở đây do nền tảng quản lý. Hãy nhờ đội vận hành cài, nâng cấp hoặc gỡ.",
+		"actionFailed": "Chưa thực hiện được. Vui lòng thử lại.",
+		"notLoaded": "Các plugin sau đang tắt vì tệp của chúng không đúng bản đã cài. Hãy báo đội vận hành.",
+		"outboundDomains": "Plugin này gửi yêu cầu tới các máy chủ chưa được duyệt:",
+		"anyDomain": "Mọi máy chủ",
+		"approveDomains": "Duyệt và tiếp tục",
 		"card": {
 			"installed": "Đã cài đặt",
 			"updateAvailable": "Có bản cập nhật",

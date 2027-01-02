@@ -665,6 +665,7 @@ func New(deps Deps) http.Handler {
 					r.Get("/marketplace", deps.Plugin.ListMarketplacePlugins)
 					r.Post("/marketplace/install", deps.Plugin.InstallMarketplacePlugin)
 					r.Post("/", deps.Plugin.InstallPlugin)
+					r.Get("/{pluginId}/config", deps.Plugin.GetPluginConfig)
 					r.Patch("/{pluginId}", deps.Plugin.UpdatePlugin)
 					r.Post("/{pluginId}/upgrade", deps.Plugin.UpgradeMarketplacePlugin)
 					r.Delete("/{pluginId}", deps.Plugin.DeletePlugin)

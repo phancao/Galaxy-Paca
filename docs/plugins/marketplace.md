@@ -52,6 +52,18 @@ Every plugin entry must include:
 - `artifacts.migrations_tar_gz_url`
 - `artifacts.manifest_tar_gz_url`
 
+Each `*_tar_gz_url` can have the file's SHA-256 beside it as `*_tar_gz_sha256`. A hash that is given is always checked, before anything is unpacked.
+
+## Who may install, and from what
+
+Plugins run inside the API, so the deployment decides:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PLUGINS_ADMIN_INSTALL` | `false` where people sign in with Vortex (`OIDC_ISSUER` or `GALAXY_TRUSTED_ISSUER`), otherwise `true` | Whether a workspace admin may install, upgrade, change, enable and delete plugins. Otherwise these answer `403 PLUGIN_MANAGED_BY_PLATFORM`. Turning a plugin off is always allowed. |
+| `PLUGINS_MARKETPLACE_CATALOG_SHA256` | empty | The SHA-256 of the one catalog document accepted (`curl -fsS <catalog url> \| shasum -a 256`). It fixes the version and files of every plugin in it, so each artifact must then have its hash. Required for installing from the catalog where people sign in with Vortex. |
+| `PLUGINS_FILES_SHA256` | empty | `name=sha256,…`: the files of plugins that were installed before the API recorded their hashes. Without it those are not loaded. See [Plugin Files](backend-plugin-system.md#plugin-files). |
+
 Optional but recommended:
 
 - `display_name`
@@ -64,8 +76,9 @@ When an admin clicks Install in the web app:
 
 1. Web app calls `POST /api/v1/admin/plugins/marketplace/install`.
 2. API resolves the plugin entry from catalog.
-3. API downloads all tar.gz artifacts.
-4. API extracts artifacts into local plugin stores:
+3. API downloads all tar.gz artifacts and records the SHA-256 of every file in them.
+   If the plugin contacts hosts the admin has not agreed to, it stops here and the web app asks.
+4. API puts the files into the local plugin stores, in place of those of an earlier version:
    - Backend: `PLUGINS_WASM_DIR/<plugin-id>/backend.wasm`
    - Manifest: `PLUGINS_WASM_DIR/<plugin-id>/plugin.json`
    - Migrations: `PLUGINS_WASM_DIR/<plugin-id>/migrations/*.sql`

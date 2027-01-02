@@ -2,15 +2,29 @@ package plugin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	plugindom "github.com/Paca-AI/api/internal/domain/plugin"
 )
+
+// ErrFilesNotVerified means a plugin's files are not known to be the ones that
+// were installed. Such a plugin is not loaded and its migrations do not run.
+var ErrFilesNotVerified = errors.New("plugin files are not verified")
 
 // StoreConfig parameterises where plugin WASM binaries are loaded from.
 type StoreConfig struct {
@@ -19,6 +33,10 @@ type StoreConfig struct {
 	// WASMDir is the root directory for local WASM files.
 	// Only used when Store == "local".
 	WASMDir string
+	// FrontendDir and MCPDir are the root directories of the files the gateway
+	// serves to the web app and the MCP server. They are local for every Store.
+	FrontendDir string
+	MCPDir      string
 	// S3Bucket is the bucket name used when Store == "s3".
 	S3Bucket string
 	// S3Prefix is the key prefix under which plugins are stored.
@@ -26,9 +44,12 @@ type StoreConfig struct {
 	S3Prefix string
 	// S3Region is the AWS region for S3 operations.
 	S3Region string
+	// Pins is the FileHashes.Digest the platform declares for a plugin that was
+	// registered without the hashes of its files, by plugin name.
+	Pins map[string]string
 }
 
-// Store is responsible for loading raw WASM bytes for a named plugin.
+// Store reads the files of installed plugins.
 type Store struct {
 	cfg StoreConfig
 	s3  *s3.Client // nil when Store == "local"
@@ -55,149 +76,247 @@ func NewStore(ctx context.Context, cfg StoreConfig) (*Store, error) {
 	return st, nil
 }
 
-// LoadWASM fetches the compiled WASM binary for the plugin identified by name
-// (e.g. "com.paca.bdd").  The binary is expected at:
-//
-//   - local: {WASMDir}/{name}/backend.wasm
-//   - s3:    s3://{S3Bucket}/{S3Prefix}/{name}/backend.wasm
-func (s *Store) LoadWASM(ctx context.Context, name string) ([]byte, error) {
-	switch s.cfg.Store {
-	case "s3":
-		return s.loadFromS3(ctx, name)
-	default:
-		return s.loadFromDisk(name)
-	}
-}
-
-func (s *Store) loadFromDisk(name string) ([]byte, error) {
-	path := filepath.Join(s.cfg.WASMDir, name, "backend.wasm")
-	data, err := os.ReadFile(path) // #nosec G304 — path components from trusted config + DB
-	if err != nil {
-		return nil, fmt.Errorf("plugin store: read %q: %w", path, err)
-	}
-	return data, nil
-}
-
-func (s *Store) loadFromS3(ctx context.Context, name string) ([]byte, error) {
-	key := s.cfg.S3Prefix + "/" + name + "/backend.wasm"
-	out, err := s.s3.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(s.cfg.S3Bucket),
-		Key:    aws.String(key),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("plugin store: s3 get %q: %w", key, err)
-	}
-	defer func() { _ = out.Body.Close() }()
-	data, err := io.ReadAll(out.Body)
-	if err != nil {
-		return nil, fmt.Errorf("plugin store: read s3 body %q: %w", key, err)
-	}
-	return data, nil
-}
-
-// LoadPluginJSON fetches the plugin.json manifest file for the given plugin.
-// Layout mirrors LoadWASM: {WASMDir}/{name}/plugin.json or s3 equivalent.
-func (s *Store) LoadPluginJSON(ctx context.Context, name string) ([]byte, error) {
-	switch s.cfg.Store {
-	case "s3":
-		key := s.cfg.S3Prefix + "/" + name + "/plugin.json"
-		out, err := s.s3.GetObject(ctx, &s3.GetObjectInput{
-			Bucket: aws.String(s.cfg.S3Bucket),
-			Key:    aws.String(key),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("plugin store: s3 get plugin.json %q: %w", key, err)
-		}
-		defer func() { _ = out.Body.Close() }()
-		data, err := io.ReadAll(out.Body)
-		if err != nil {
-			return nil, fmt.Errorf("plugin store: read s3 plugin.json %q: %w", key, err)
-		}
-		return data, nil
-	default:
-		path := filepath.Join(s.cfg.WASMDir, name, "plugin.json")
-		data, err := os.ReadFile(path) // #nosec G304 — trusted config + DB
-		if err != nil {
-			return nil, fmt.Errorf("plugin store: read plugin.json %q: %w", path, err)
-		}
-		return data, nil
-	}
-}
-
-// ListMigrations returns the SQL migration files for the given plugin in
-// lexicographic order.  On disk they live at {WASMDir}/{name}/migrations/*.sql.
-// On S3 they are listed under {S3Prefix}/{name}/migrations/.
-func (s *Store) ListMigrations(ctx context.Context, name string) ([]MigrationFile, error) {
-	switch s.cfg.Store {
-	case "s3":
-		return s.listMigrationsS3(ctx, name)
-	default:
-		return s.listMigrationsLocal(name)
-	}
-}
-
 // MigrationFile holds a migration filename and its SQL content.
 type MigrationFile struct {
 	Name string // e.g. "0001_create_scenarios.sql"
 	SQL  string
 }
 
-func (s *Store) listMigrationsLocal(name string) ([]MigrationFile, error) {
-	dir := filepath.Join(s.cfg.WASMDir, name, "migrations")
-	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
-		return nil, nil // plugin has no migrations
-	}
-	if err != nil {
-		return nil, fmt.Errorf("plugin store: list migrations for %q: %w", name, err)
-	}
-	var files []MigrationFile
-	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".sql" {
-			continue
-		}
-		path := filepath.Join(dir, e.Name())
-		content, err := os.ReadFile(path) // #nosec G304 — trusted config + DB
-		if err != nil {
-			return nil, fmt.Errorf("plugin store: read migration %q: %w", path, err)
-		}
-		files = append(files, MigrationFile{Name: e.Name(), SQL: string(content)})
-	}
-	return files, nil
+// Package is what the store holds for one plugin: the bytes to run, and the
+// hash of every file, taken from those same bytes.
+type Package struct {
+	WASM       []byte // nil when there is none
+	Manifest   []byte // plugin.json
+	Migrations []MigrationFile
+	Hashes     plugindom.FileHashes
 }
 
-func (s *Store) listMigrationsS3(ctx context.Context, name string) ([]MigrationFile, error) {
-	prefix := s.cfg.S3Prefix + "/" + name + "/migrations/"
-	paginator := s3.NewListObjectsV2Paginator(s.s3, &s3.ListObjectsV2Input{
-		Bucket: aws.String(s.cfg.S3Bucket),
-		Prefix: aws.String(prefix),
-	})
-	var files []MigrationFile
-	for paginator.HasMorePages() {
-		page, err := paginator.NextPage(ctx)
+// Verified reads the plugin's files and returns them only when they are exactly
+// the ones recorded at its installation, or, for a plugin registered without
+// such a record, the ones the platform pinned. Callers run the returned bytes
+// and do not read the files again.
+func (s *Store) Verified(ctx context.Context, p plugindom.Plugin) (*Package, error) {
+	refuse := func(format string, args ...any) (*Package, error) {
+		return nil, fmt.Errorf("%w: %q: %s", ErrFilesNotVerified, p.Name, fmt.Sprintf(format, args...))
+	}
+	if err := ValidateName(p.Name); err != nil {
+		return nil, err
+	}
+	pin := s.cfg.Pins[p.Name]
+	if len(p.Files) == 0 && pin == "" {
+		return refuse("no SHA-256 of its files is on record")
+	}
+	pkg, err := s.ReadPackage(ctx, p.Name)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	if len(p.Files) > 0 {
+		if changed := p.Files.Difference(pkg.Hashes); len(changed) > 0 {
+			const shown = 5
+			more := ""
+			if len(changed) > shown {
+				changed, more = changed[:shown], fmt.Sprintf(" and %d more", len(changed)-shown)
+			}
+			return refuse("not the files that were installed: %s%s", strings.Join(changed, ", "), more)
+		}
+	} else if got := pkg.Hashes.Digest(); got != pin {
+		return refuse("the files have SHA-256 %s, the platform pinned %s", got, pin)
+	}
+
+	// The manifest in the database decides what the plugin may do; it must be
+	// the one that came with these files.
+	manifest, err := plugindom.UnmarshalManifest(pkg.Manifest)
+	if err != nil {
+		return refuse("plugin.json: %v", err)
+	}
+	if manifest.ID != p.Name {
+		return refuse("plugin.json is of %q", manifest.ID)
+	}
+	if !manifest.SameAs(p.Manifest) {
+		return refuse("the registered manifest is not the one in plugin.json")
+	}
+	for _, entry := range []func() (string, error){manifest.FrontendEntry, manifest.MCPEntry} {
+		file, err := entry()
 		if err != nil {
-			return nil, fmt.Errorf("plugin store: list s3 migrations for %q: %w", name, err)
+			return refuse("%v", err)
 		}
-		for _, obj := range page.Contents {
-			key := aws.ToString(obj.Key)
-			if filepath.Ext(key) != ".sql" {
-				continue
-			}
-			out, err := s.s3.GetObject(ctx, &s3.GetObjectInput{
-				Bucket: aws.String(s.cfg.S3Bucket),
-				Key:    aws.String(key),
-			})
-			if err != nil {
-				return nil, fmt.Errorf("plugin store: get s3 migration %q: %w", key, err)
-			}
-			data, err := io.ReadAll(out.Body)
-			_ = out.Body.Close()
-			if err != nil {
-				return nil, fmt.Errorf("plugin store: read s3 migration %q: %w", key, err)
-			}
-			baseName := filepath.Base(key)
-			files = append(files, MigrationFile{Name: baseName, SQL: string(data)})
+		if _, there := pkg.Hashes[file]; file != "" && !there {
+			return refuse("%s is missing", file)
 		}
+	}
+	return pkg, nil
+}
+
+// ReadPackage reads every file of the plugin and hashes it. It does not judge
+// them; see Verified. Backend files nothing ever reads are left out.
+//
+//   - local: {WASMDir}/{name}/backend.wasm, plugin.json, migrations/*.sql
+//   - s3:    the same under s3://{S3Bucket}/{S3Prefix}/{name}/
+//   - both:  {FrontendDir}/{name}/** and {MCPDir}/{name}/**
+func (s *Store) ReadPackage(ctx context.Context, name string) (*Package, error) {
+	pkg := &Package{Hashes: plugindom.FileHashes{}}
+	for _, f := range []struct {
+		name, path string
+		into       *[]byte
+	}{
+		{"backend.wasm", plugindom.FileWASM, &pkg.WASM},
+		{"plugin.json", plugindom.FileManifest, &pkg.Manifest},
+	} {
+		data, err := s.readBackendFile(ctx, name, f.name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("plugin store: read %s of %q: %w", f.name, name, err)
+		}
+		*f.into = data
+		pkg.Hashes[f.path] = hashOf(data)
+	}
+
+	migrations, err := s.listMigrations(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range migrations {
+		pkg.Hashes[plugindom.FileMigrationsPrefix+m.Name] = hashOf([]byte(m.SQL))
+	}
+	pkg.Migrations = migrations
+
+	for _, tree := range []struct{ root, prefix string }{
+		{s.cfg.FrontendDir, plugindom.FileFrontendPrefix},
+		{s.cfg.MCPDir, plugindom.FileMCPPrefix},
+	} {
+		if strings.TrimSpace(tree.root) == "" {
+			continue
+		}
+		if err := hashTree(filepath.Join(tree.root, name), tree.prefix, pkg.Hashes); err != nil {
+			return nil, fmt.Errorf("plugin store: %q: %w", name, err)
+		}
+	}
+	for file := range pkg.Hashes {
+		if strings.ContainsAny(file, "\r\n") {
+			return nil, fmt.Errorf("plugin store: %q has a file name with a line break", name)
+		}
+	}
+	return pkg, nil
+}
+
+func hashOf(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// hashTree adds the hash of every file under root to hashes. A root that does
+// not exist has no files. Anything but plain files and directories is refused:
+// what a link leads to can change without the link changing.
+func hashTree(root, prefix string, hashes plugindom.FileHashes) error {
+	info, err := os.Lstat(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", root)
+	}
+	return filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%s is not a plain file", file)
+		}
+		rel, err := filepath.Rel(root, file)
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(file) // #nosec G304 — path components from trusted config + DB
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		sum := sha256.New()
+		if _, err := io.Copy(sum, f); err != nil {
+			return err
+		}
+		hashes[prefix+filepath.ToSlash(rel)] = hex.EncodeToString(sum.Sum(nil))
+		return nil
+	})
+}
+
+// readBackendFile reads one file of the plugin's backend part. A file that is
+// not there gives an error that is fs.ErrNotExist.
+func (s *Store) readBackendFile(ctx context.Context, name, file string) ([]byte, error) {
+	if s.cfg.Store == "s3" {
+		return s.readS3(ctx, s.cfg.S3Prefix+"/"+name+"/"+file)
+	}
+	return os.ReadFile(filepath.Join(s.cfg.WASMDir, name, file)) // #nosec G304 — path components from trusted config + DB
+}
+
+func (s *Store) readS3(ctx context.Context, key string) ([]byte, error) {
+	out, err := s.s3.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.cfg.S3Bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		var missing *types.NoSuchKey
+		if errors.As(err, &missing) {
+			return nil, fmt.Errorf("s3 get %q: %w", key, fs.ErrNotExist)
+		}
+		return nil, fmt.Errorf("s3 get %q: %w", key, err)
+	}
+	defer func() { _ = out.Body.Close() }()
+	data, err := io.ReadAll(out.Body)
+	if err != nil {
+		return nil, fmt.Errorf("s3 read %q: %w", key, err)
+	}
+	return data, nil
+}
+
+// listMigrations returns the plugin's SQL migration files in lexicographic
+// order; none when it has no migrations directory.
+func (s *Store) listMigrations(ctx context.Context, name string) ([]MigrationFile, error) {
+	var names []string
+	if s.cfg.Store == "s3" {
+		prefix := s.cfg.S3Prefix + "/" + name + "/migrations/"
+		paginator := s3.NewListObjectsV2Paginator(s.s3, &s3.ListObjectsV2Input{
+			Bucket: aws.String(s.cfg.S3Bucket),
+			Prefix: aws.String(prefix),
+		})
+		for paginator.HasMorePages() {
+			page, err := paginator.NextPage(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("plugin store: list s3 migrations for %q: %w", name, err)
+			}
+			for _, obj := range page.Contents {
+				names = append(names, strings.TrimPrefix(aws.ToString(obj.Key), prefix))
+			}
+		}
+	} else {
+		entries, err := os.ReadDir(filepath.Join(s.cfg.WASMDir, name, "migrations"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("plugin store: list migrations for %q: %w", name, err)
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+	}
+	sort.Strings(names)
+
+	var files []MigrationFile
+	for _, file := range names {
+		// A key with a slash is in a folder below, which a local store skips too.
+		if path.Ext(file) != ".sql" || strings.Contains(file, "/") {
+			continue
+		}
+		data, err := s.readBackendFile(ctx, name, "migrations/"+file)
+		if err != nil {
+			return nil, fmt.Errorf("plugin store: read migration %q of %q: %w", file, name, err)
+		}
+		files = append(files, MigrationFile{Name: file, SQL: string(data)})
 	}
 	return files, nil
 }

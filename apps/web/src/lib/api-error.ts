@@ -67,6 +67,12 @@ export const ApiErrorCode = {
 	// applies to its task type.
 	CustomFieldRequired: "CUSTOM_FIELD_REQUIRED",
 
+	// Plugin errors.
+	// Only the platform installs or changes plugins on this deployment.
+	PluginManagedByPlatform: "PLUGIN_MANAGED_BY_PLATFORM",
+	// The plugin contacts hosts nobody approved yet; see getUnapprovedDomains.
+	PluginOutboundNotApproved: "PLUGIN_OUTBOUND_NOT_APPROVED",
+
 	// GitHub integration errors.
 	GitHubIntegrationNotFound: "GITHUB_INTEGRATION_NOT_FOUND",
 	GitHubRepositoryNotFound: "GITHUB_REPOSITORY_NOT_FOUND",
@@ -126,6 +132,7 @@ export interface ApiErrorEnvelope {
 	success: false;
 	error_code: ApiErrorCode;
 	error: string;
+	details?: unknown;
 	request_id?: string;
 }
 
@@ -144,4 +151,18 @@ export function getApiErrorCode(error: unknown): ApiErrorCode | null {
 	if (!code) return null;
 	const known = Object.values(ApiErrorCode) as string[];
 	return known.includes(code) ? (code as ApiErrorCode) : null;
+}
+
+/**
+ * The hosts a plugin contacts that still need the person's approval, when that
+ * is why the API refused to install or upgrade it. Otherwise `null`.
+ */
+export function getUnapprovedDomains(error: unknown): string[] | null {
+	if (getApiErrorCode(error) !== ApiErrorCode.PluginOutboundNotApproved) {
+		return null;
+	}
+	const err = error as {
+		response?: { data?: { details?: { outbound_domains?: string[] } } };
+	};
+	return err.response?.data?.details?.outbound_domains ?? [];
 }

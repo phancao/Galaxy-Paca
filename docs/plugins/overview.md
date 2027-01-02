@@ -88,7 +88,8 @@ See [marketplace.md](marketplace.md) for schema and operational details.
 ## Plugin Lifecycle
 
 ```
-Uploaded → Validated (manifest + WASM signature check) → Installed
+Uploaded → Validated (manifest, hash of every file recorded) → Installed
+         → Files checked against those hashes at every load
          → Enabled per project (or globally)
          → Routes registered at startup / plugin enable
          → UI loaded lazily when user navigates to extension point
@@ -98,7 +99,7 @@ Uploaded → Validated (manifest + WASM signature check) → Installed
 ## Security Model
 
 ### Frontend
-- Plugin JS bundles are loaded from a configurable plugin CDN origin.
+- Plugin JS bundles are the plugin's own installed files, served by the gateway under `/plugins/<plugin-id>/`.
 - The host app enforces a strict Content Security Policy; plugin origins must be allowlisted in the server config.
 - Plugins receive only the context object the host explicitly passes to each extension point — they cannot access the host's React tree or internal stores directly.
 - Plugins should be sandboxed in an iframe for untrusted/third-party plugins (v2 consideration).

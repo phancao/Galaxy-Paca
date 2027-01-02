@@ -33,6 +33,7 @@ type envelope struct {
 	Data      any    `json:"data,omitempty"`
 	ErrorCode string `json:"error_code,omitempty"`
 	Error     string `json:"error,omitempty"`
+	Details   any    `json:"details,omitempty"`
 	RequestID string `json:"request_id,omitempty"`
 }
 
@@ -71,11 +72,16 @@ func Error(w http.ResponseWriter, r *http.Request, err error) {
 		slog.Error("unhandled error", "error", err, "request_id", httpx.RequestIDFromContext(r.Context()))
 		publicMsg = "internal server error"
 	}
+	var details any
+	if apiErr := (*apierr.Error)(nil); errors.As(err, &apiErr) {
+		details = apiErr.Details
+	}
 
 	httpx.WriteJSON(w, status, envelope{
 		Success:   false,
 		ErrorCode: string(code),
 		Error:     publicMsg,
+		Details:   details,
 		RequestID: httpx.RequestIDFromContext(r.Context()),
 	})
 }
@@ -531,9 +537,13 @@ func httpStatusForCode(code apierr.Code) int {
 		return http.StatusBadRequest
 	case apierr.CodePluginNotFound:
 		return http.StatusNotFound
+	case apierr.CodePluginManagedByPlatform:
+		return http.StatusForbidden
 	case apierr.CodePluginNameTaken,
 		apierr.CodePluginAlreadyUpToDate,
-		apierr.CodePluginDowngradeNotAllowed:
+		apierr.CodePluginDowngradeNotAllowed,
+		apierr.CodePluginFilesNotVerified,
+		apierr.CodePluginOutboundNotApproved:
 		return http.StatusConflict
 	case apierr.CodePayloadTooLarge:
 		return http.StatusRequestEntityTooLarge

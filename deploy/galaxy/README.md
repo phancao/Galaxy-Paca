@@ -81,6 +81,43 @@ API_KEY=<paca-api-key> ./install-prod.sh
 
 Prod dùng named volume (`backend_plugins`/`frontend_plugins`) nên KHÔNG dùng bước copy của `scripts/install-local-plugin.sh` (script đó cho dev bind-mount); `install-prod.sh` tự `docker cp` vào container api rồi đăng ký qua admin API. Gateway hiện **không set CSP** nên không phải allowlist `frame-src`; nếu iframe SDD trắng thì chỉnh phía SENSOR (bỏ `X-Frame-Options` / set `frame-ancestors` cho phép `https://tasks.skyplatform.net`) — chi tiết trong `plugins/com.galaxy.sdd/README.md`.
 
+**Ai được cài (SPA-18972).** Nền tảng quyết plugin nào chạy; quản trị workspace chỉ tắt được. Khi cần cài hay đổi: đặt `PLUGINS_ADMIN_INSTALL=true`, khởi động lại api, chạy `install-prod.sh`, xoá biến ấy rồi khởi động lại. Cài từ danh mục thì còn phải ghim `PLUGINS_MARKETPLACE_CATALOG_SHA256`.
+
+**Chỉ nạp đúng bản đã cài (SPA-19043).** Lúc cài, api ghi mã băm của mọi tệp; lúc nạp, tệp nào lệch, thừa hay thiếu thì plugin ấy không chạy, migration của nó cũng không chạy, trang Plugins của quản trị nêu lý do. `install-prod.sh` tự gửi mã băm của bản vừa dựng. Plugin cài từ trước chưa có mã băm nên **phải ghim trước khi hạ bản này**, nếu không nó tắt:
+
+```bash
+# 1. Dựng plugin từ kho rồi lấy mã băm của bản dựng. Không lấy từ tệp đang nằm trên máy chủ.
+cd deploy/galaxy/plugins/com.galaxy.analytics && ./build.sh && ./package.sh <thư-mục-mới>
+../../../../scripts/plugin-files-sha256.sh --digest <thư-mục-mới>/backend/com.galaxy.analytics <thư-mục-mới>/frontend/com.galaxy.analytics -
+# 2. Ghim trong .env.galaxy: PLUGINS_FILES_SHA256=com.galaxy.analytics=<mã băm>
+# 3. Xem trước bằng ảnh mới, cạnh bản đang chạy. Lệnh chỉ đọc, chạy cho mọi tenant.
+docker compose <các tệp -f như lúc up> run --rm --no-deps --entrypoint /app/api api plugins check
+```
+
+Kết quả in mã băm của tệp trên máy chủ, mã đã ghi, mã đã ghim và plugin có được nạp không. Hai bên lệch thì đừng ghim theo máy chủ: cài lại bản dựng từ kho bằng `install-prod.sh` ngay trên bản đang chạy, rồi xem trước lại. Lần đầu thường lệch vì cách dựng đã đổi. Bản đang chạy chưa ghi mã băm nên vẫn cần ghim; sau khi hạ, cài lại một lần thì mã băm vào CSDL và bỏ ghim được. Lùi về bản cũ không cần làm gì thêm: bản cũ bỏ qua cột mới.
+
+Api và MCP server của Paca phải cùng bản: MCP server mới không nạp công cụ của plugin từ api cũ.
+
+**Không dùng vai chủ trong schema của plugin.** Khi đăng nhập CSDL bằng vai chủ, không gọi hàm, không đọc view trong các schema `plugin_data_*`.
+
+**Dữ liệu của plugin.** Mỗi plugin có một vai CSDL riêng trong từng DB tenant, chỉ thấy schema của chính nó. Vai do kết nối chủ của api tạo lúc khởi động; vai thường ngày (`DB_APP_ROLE`) không được thêm quyền. Thiếu `DB_APP_ROLE` thì không plugin nào được nạp.
+
+Xem trước khi nâng cấp, chạy trong từng DB tenant (chỉ đọc):
+
+```sql
+SELECT n.nspname, pg_get_userbyid(n.nspowner) AS owner,
+       (SELECT count(*) FROM pg_class c WHERE c.relnamespace = n.oid AND c.relkind IN ('r', 'p')) AS tables,
+       (SELECT string_agg(name, ', ') FROM public.plugins
+         WHERE 'plugin_data_' || translate(name, '.-', '__') = n.nspname) AS registered
+FROM pg_namespace n WHERE n.nspname LIKE 'plugin\_data\_%' ORDER BY 1;
+```
+
+Lần khởi động đầu chuyển chủ các schema có cột `registered` sang vai của plugin, không đổi dòng dữ liệu nào (log `plugin data handed to the plugin's own role`). Schema không có plugin đăng ký (gồm cả schema của plugin đã gỡ) thì giữ nguyên, không ai được nhận; cài plugin trùng tên schema ấy bị từ chối (409) tới khi người vận hành quyết giữ, đổi tên hay xoá. Schema có ràng buộc với bảng ngoài nó thì plugin không được nạp, log nêu rõ ràng buộc nào.
+
+Lùi về bản cũ: **tắt mọi plugin trước**, rồi trong từng DB tenant có plugin chạy `REASSIGN OWNED BY <vai plugin> TO <vai chủ>;` (tên vai ở cột `owner` của câu trên) và khởi động api bằng ảnh cũ. Lên lại bản mới thì api tự chuyển chủ lần nữa.
+
+Lần khởi động đầu cũng thu các quyền Postgres cho sẵn mọi vai (`PUBLIC`) trên DB tenant và schema `public`; vai đăng nhập đang có được cấp lại đúng quyền ấy theo tên. Vai đăng nhập tạo **sau** đó phải được cấp `CONNECT` và `USAGE` riêng. Bản cũ chạy được với các quyền đã thu; muốn trả lại như cũ: `GRANT CONNECT, TEMPORARY ON DATABASE <db> TO PUBLIC; GRANT USAGE ON SCHEMA public TO PUBLIC; GRANT EXECUTE ON FUNCTION public.paca_db_tenant() TO PUBLIC;`.
+
 ## Agent surface = ChatDock (ADR-037/ADR-038 — từ 17/07)
 
 Bề mặt agent chính thức của Galaxy Tasks là **ChatDock của platform**
@@ -99,7 +136,10 @@ phải agent OpenHands in-app nữa:
   comment kết quả lên task. Bật bằng `DOCK_TRIGGER_ENABLED=true` trong
   `.env.galaxy`; actor chưa từng login SSO (không có `oidc_sub`) bị skip có log.
   At-most-once (ack trước khi dispatch) — crash giữa chừng thì re-assign/
-  re-mention lại.
+  re-mention lại. Identity trả 429, 5xx hay không kết nối được thì sự kiện được
+  giữ lại và đúc token lại theo `Retry-After` (mỗi lần chờ tối đa 60 giây, tối
+  đa 6 lần; log `trigger kept`). Bị từ chối thật (401, 403) hay hết lượt thử thì
+  ghi một dòng ERROR `trigger dropped` kèm lý do.
 - **Skill:** 3 skill PM analyst đã port sang catalog AgentOps
   (`agentops/backend/agentops/paca_skills.py`, app_id=paca, autoload theo
   `when_to_load`) — bản gốc trong `skills/` giữ làm reference cho ai-agent

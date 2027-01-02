@@ -19,6 +19,7 @@ type Plugin struct {
 	Name        string         // reverse-DNS id, e.g. "com.paca.checklist"
 	Version     string         // semver, e.g. "1.0.0"
 	Manifest    PluginManifest // parsed plugin.json
+	Files       FileHashes     // recorded at installation; empty for a plugin registered without
 	Enabled     bool
 	InstalledAt time.Time
 	UpdatedAt   time.Time
@@ -101,7 +102,7 @@ func (m PluginManifest) Validate() error {
 			return fmt.Errorf("customPermissions: key %q has invalid scope %q", perm.Key, perm.Scope)
 		}
 	}
-	return nil
+	return m.ValidateConfigKeys()
 }
 
 // MCPManifest describes the MCP (Model Context Protocol) side of the plugin.
@@ -129,7 +130,7 @@ type BackendManifest struct {
 	// are rejected.
 	AllowedOutboundDomains []string `json:"allowedOutboundDomains,omitempty"`
 	// AllowedConfigKeys is the list of host config keys the plugin may read via
-	// paca.config_get. Keys not listed here are not exposed to the plugin.
+	// paca.config_get. Only keys for which ConfigKeyReadable holds may be listed.
 	AllowedConfigKeys []string `json:"allowedConfigKeys,omitempty"`
 }
 
