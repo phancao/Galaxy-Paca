@@ -41,6 +41,7 @@ vi.mock("@/lib/generate-password", () => ({
 }));
 
 import type { User } from "@/lib/admin-api";
+import { ApiErrorCode } from "@/lib/api-error";
 import { ResetPasswordDialog } from "./ResetPasswordDialog";
 
 const mockUser: User = {
@@ -189,6 +190,28 @@ describe("ResetPasswordDialog", () => {
 
 		await waitFor(() => {
 			expect(screen.getByText("Something went wrong.")).toBeInTheDocument();
+		});
+	});
+
+	it("says why a user who signs in with Vortex has no password to reset", async () => {
+		render(
+			<ResetPasswordDialog
+				user={mockUser}
+				open={true}
+				onOpenChange={vi.fn()}
+			/>,
+		);
+
+		mocks.onError?.({
+			response: { data: { error_code: ApiErrorCode.SignsInWithVortex } },
+		});
+
+		await waitFor(() => {
+			expect(
+				screen.getByText(
+					"This user signs in with Vortex and has no password here.",
+				),
+			).toBeInTheDocument();
 		});
 	});
 });

@@ -22,6 +22,10 @@ const (
 	DeactivatedByAdmin = "admin"
 )
 
+// NoPassword is the PasswordHash of an account that has no password. It is no
+// bcrypt hash, so no password ever matches it.
+const NoPassword = "!"
+
 // User is the core user aggregate.  PasswordHash must never leave the domain
 // boundary; the transport layer uses DTOs without this field.
 type User struct {
@@ -51,6 +55,18 @@ type User struct {
 	// DeactivationReason says why a closed account is closed (SPA-18987): one of
 	// the Deactivated… constants, or empty when unknown.
 	DeactivationReason string
+}
+
+// SignsInWithVortex reports whether the account is linked to the Vortex sign-in.
+// Such an account has no password of its own (SPA-19168). Any subject counts,
+// because the sign-in matches any, not only a Vortex user id.
+func (u *User) SignsInWithVortex() bool {
+	return u.OIDCSub != ""
+}
+
+// DropPassword leaves u without a password, and with none to change.
+func (u *User) DropPassword() {
+	u.PasswordHash, u.MustChangePassword = NoPassword, false
 }
 
 // IsVortexPerson reports whether u belongs to a person in Vortex, so that

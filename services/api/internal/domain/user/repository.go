@@ -14,8 +14,8 @@ type DeactivationStore interface {
 	// else the one closed last.
 	FindByOIDCSubIncludingDeleted(ctx context.Context, sub string) (*User, error)
 	// CloseByIdentity closes an open, non-service account for the reason
-	// DeactivatedByIdentity and links it to sub when it has no link yet. It
-	// reports whether it changed anything.
+	// DeactivatedByIdentity and links it to sub when it has no link yet,
+	// which drops its password. It reports whether it changed anything.
 	CloseByIdentity(ctx context.Context, id uuid.UUID, sub string) (bool, error)
 	// ReopenByIdentity reopens an account closed for DeactivatedByIdentity and
 	// no other. It reports whether it changed anything.

@@ -47,6 +47,7 @@
 		"errors": {
 			"currentPasswordRequired": "A senha atual é obrigatória.",
 			"currentPasswordIncorrect": "A senha atual está incorreta.",
+			"signsInWithVortex": "Você entra com o Vortex, por isso esta conta não tem senha aqui.",
 			"sessionExpired": "Sua sessão expirou. Entre novamente.",
 			"serverError": "Algo deu errado no servidor. Tente novamente.",
 			"changeFailed": "Falha ao alterar a senha."

@@ -92,6 +92,7 @@
 			"errors": {
 				"userNotFound": "Người dùng này không còn tồn tại.",
 				"forbidden": "Bạn không có quyền đặt lại mật khẩu của người dùng này.",
+				"signsInWithVortex": "Người dùng này đăng nhập bằng Vortex nên không có mật khẩu ở đây.",
 				"internalError": "Đã xảy ra lỗi. Vui lòng thử lại.",
 				"generic": "Đã xảy ra lỗi."
 			}

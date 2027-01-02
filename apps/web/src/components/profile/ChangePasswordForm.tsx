@@ -136,6 +136,9 @@ export function ChangePasswordForm({ onSuccess }: ChangePasswordFormProps) {
 				[ApiErrorCode.InvalidCurrentPassword]: t(
 					"changePassword.errors.currentPasswordIncorrect",
 				),
+				[ApiErrorCode.SignsInWithVortex]: t(
+					"changePassword.errors.signsInWithVortex",
+				),
 				[ApiErrorCode.Unauthenticated]: t(
 					"changePassword.errors.sessionExpired",
 				),

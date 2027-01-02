@@ -329,6 +329,7 @@ Error codes:
 | Code | HTTP | Meaning |
 |---|---|---|
 | `USER_INVALID_CURRENT_PASSWORD` | 422 | Supplied `current_password` does not match the stored hash. |
+| `USER_SIGNS_IN_WITH_VORTEX` | 409 | The account is linked to the Vortex sign-in and has no password here. |
 
 ### `GET /api/v1/users/me/global-permissions`
 
@@ -459,6 +460,11 @@ bearer token, MCP). Change them in Vortex Admin instead. `GET
 Without Vortex sign-in an admin may still set both, on create and on update; an
 empty string leaves the stored value unchanged.
 
+An account linked to the Vortex sign-in (`oidc_sub` set) has no password of its
+own. The write that links an account drops its password, and a `password` sent
+when creating a linked account is ignored. `POST /api/v1/auth/login` answers for
+such an account exactly as for a wrong password.
+
 ### `PATCH /api/v1/admin/users/:userId/password`
 
 Function:
@@ -475,6 +481,12 @@ Request body:
 ```
 
 Success response: `204 No Content`
+
+Error codes:
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| `USER_SIGNS_IN_WITH_VORTEX` | 409 | The account is linked to the Vortex sign-in and has no password here. |
 
 ### `DELETE /api/v1/admin/users/:userId`
 
@@ -1680,6 +1692,7 @@ The schema and HTTP contract are consistent. Before adding the next slice (proje
 | `USER_NOT_FOUND` | 404 | User with the given ID does not exist. |
 | `USER_USERNAME_TAKEN` | 409 | Username already in use. |
 | `USER_INVALID_CURRENT_PASSWORD` | 422 | Supplied `current_password` does not match the stored hash. |
+| `USER_SIGNS_IN_WITH_VORTEX` | 409 | A password cannot be set on an account that signs in with Vortex. |
 | `FORBIDDEN` | 403 | Caller lacks the required permission. |
 | `GLOBAL_ROLE_NOT_FOUND` | 404 | Global role with the given ID does not exist. |
 | `GLOBAL_ROLE_NAME_TAKEN` | 409 | A global role with that name already exists. |

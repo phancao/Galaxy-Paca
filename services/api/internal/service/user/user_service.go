@@ -250,6 +250,7 @@ func (s *Service) AdminUpdate(ctx context.Context, id uuid.UUID, in userdom.Admi
 		}
 		if sub != "" {
 			u.OIDCSub = sub
+			u.DropPassword()
 		}
 	}
 
@@ -297,6 +298,9 @@ func (s *Service) ResetPassword(ctx context.Context, id uuid.UUID, newPassword s
 	if err != nil {
 		return err
 	}
+	if u.SignsInWithVortex() {
+		return userdom.ErrSignsInWithVortex
+	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
@@ -316,6 +320,9 @@ func (s *Service) ChangeMyPassword(ctx context.Context, id uuid.UUID, currentPas
 	u, err := s.repo.FindByID(ctx, id)
 	if err != nil {
 		return err
+	}
+	if u.SignsInWithVortex() {
+		return userdom.ErrSignsInWithVortex
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(currentPassword)); err != nil {

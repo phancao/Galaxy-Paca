@@ -92,6 +92,7 @@
 			"errors": {
 				"userNotFound": "该用户已不存在。",
 				"forbidden": "您没有权限重置该用户的密码。",
+				"signsInWithVortex": "该用户通过 Vortex 登录，在此没有密码。",
 				"internalError": "出现错误，请重试。",
 				"generic": "出现错误。"
 			}

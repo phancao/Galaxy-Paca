@@ -825,7 +825,7 @@ func seedAgentBotUser(ctx context.Context, repo userdom.Repository, globalRoleRe
 	bot := &userdom.User{
 		ID:           agentBotUserID,
 		Username:     "_paca_agent_bot",
-		PasswordHash: "!", // intentionally invalid — bot cannot log in with a password
+		PasswordHash: userdom.NoPassword, // the bot cannot log in with a password
 		FullName:     "Paca Agent Bot",
 		RoleID:       superAdminRole.ID,
 		Role:         superAdminRole.Name,

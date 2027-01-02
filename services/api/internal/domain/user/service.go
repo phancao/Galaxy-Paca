@@ -66,11 +66,13 @@ type Service interface {
 	AdminUpdate(ctx context.Context, id uuid.UUID, in AdminUpdateInput) (*User, error)
 	// ResetPassword replaces a user's password hash with the hash of newPassword.
 	// It also sets MustChangePassword = true so the user is forced to change their
-	// password on next login.
+	// password on next login. An account linked to Vortex is refused with
+	// ErrSignsInWithVortex.
 	ResetPassword(ctx context.Context, id uuid.UUID, newPassword string) error
 	// ChangeMyPassword lets a user change their own password. It verifies
 	// currentPassword against the stored hash, then replaces it with
-	// newPassword and clears MustChangePassword.
+	// newPassword and clears MustChangePassword. An account linked to Vortex is
+	// refused with ErrSignsInWithVortex.
 	ChangeMyPassword(ctx context.Context, id uuid.UUID, currentPassword, newPassword string) error
 	// Delete closes the account on a person's decision (DeactivatedByAdmin).
 	Delete(ctx context.Context, id uuid.UUID) error

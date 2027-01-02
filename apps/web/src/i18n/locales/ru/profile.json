@@ -47,6 +47,7 @@
 		"errors": {
 			"currentPasswordRequired": "Укажите текущий пароль.",
 			"currentPasswordIncorrect": "Текущий пароль неверный.",
+			"signsInWithVortex": "Вы входите через Vortex, поэтому у этого аккаунта здесь нет пароля.",
 			"sessionExpired": "Ваша сессия истекла. Войдите снова.",
 			"serverError": "На сервере что-то пошло не так. Попробуйте ещё раз.",
 			"changeFailed": "Не удалось сменить пароль."

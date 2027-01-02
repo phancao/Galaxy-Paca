@@ -92,6 +92,7 @@
 			"errors": {
 				"userNotFound": "This user no longer exists.",
 				"forbidden": "You don't have permission to reset this user's password.",
+				"signsInWithVortex": "This user signs in with Vortex and has no password here.",
 				"internalError": "Something went wrong. Please try again.",
 				"generic": "Something went wrong."
 			}

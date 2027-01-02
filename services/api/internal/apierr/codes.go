@@ -45,6 +45,9 @@ const (
 	// CodeIdentityManagedByDirectory indicates a request that tried to set an
 	// account's email or oidc_sub by hand where Vortex owns both (SPA-18928).
 	CodeIdentityManagedByDirectory Code = "USER_IDENTITY_MANAGED_BY_DIRECTORY"
+	// CodeSignsInWithVortex indicates a request to set the password of an
+	// account that signs in with Vortex and so has none (SPA-19168).
+	CodeSignsInWithVortex Code = "USER_SIGNS_IN_WITH_VORTEX"
 	// CodeForbidden represents a forbidden action.
 	CodeForbidden Code = "FORBIDDEN"
 	// CodeGlobalRoleNotFound represents a global role that was not found.

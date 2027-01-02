@@ -195,4 +195,22 @@ describe("ChangePasswordForm", () => {
 			).not.toBeInTheDocument();
 		});
 	});
+
+	it("says why an account that signs in with Vortex has no password to change", async () => {
+		render(<ChangePasswordForm />);
+
+		await act(async () => {
+			mocks.onError?.({
+				response: {
+					data: { error_code: ApiErrorCode.SignsInWithVortex },
+				},
+			});
+		});
+
+		expect(
+			screen.getByText(
+				"You sign in with Vortex, so this account has no password here.",
+			),
+		).toBeInTheDocument();
+	});
 });

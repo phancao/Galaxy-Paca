@@ -209,8 +209,8 @@ func TestResolveOIDCUserJITCreatesWithUniqueUsername(t *testing.T) {
 	if u.Role != "USER" {
 		t.Fatalf("expected default role USER, got %q", u.Role)
 	}
-	if u.PasswordHash == "" {
-		t.Fatal("JIT user must have an (unusable) password hash")
+	if u.PasswordHash != userdom.NoPassword {
+		t.Fatal("JIT user must have no password")
 	}
 	if store.oidcSub[u.ID] != "sub-42" {
 		t.Fatal("JIT user must be linked to the OIDC subject")

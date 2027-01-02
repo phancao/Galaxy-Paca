@@ -20,6 +20,11 @@ import (
 // revoked during this window, but the request is still rejected.
 const gracePeriod = 5 * time.Second
 
+// decoyHash is compared with when there is no password to check, so that the
+// answer takes as long as for a wrong one. Its cost is that of every stored
+// hash, bcrypt.DefaultCost, and its password was random and not kept.
+const decoyHash = "$2a$10$gUsZMfPx9LwZozrTJhiODODFrs8Ms3hHCepqhTEvPdNrHdhu97FoK" //nolint:gosec // opens nothing
+
 // RefreshTokenStore is the persistence contract for refresh-token rotation.
 type RefreshTokenStore interface {
 	// RecordFirstUse marks jti as used on the first call and returns nil.
@@ -91,16 +96,23 @@ func New(users userdom.Repository, tokens *jwttoken.Manager, refreshStore Refres
 // When rememberMe is true, the refresh token uses the long-lived TTL
 // (JWT_REFRESH_TTL); when false, the shorter session TTL is used
 // (JWT_REFRESH_SESSION_TTL, default 24 h).
+//
+// An account linked to the Vortex sign-in cannot sign in here (SPA-19168). The
+// refusal is that of a wrong password or an unknown name, in content and in
+// time: each does the work of one comparison.
 func (s *Service) Login(ctx context.Context, username, password string, rememberMe bool) (*domainauth.TokenPair, error) {
 	u, err := s.users.FindByUsername(ctx, username)
-	if err != nil {
-		if errors.Is(err, userdom.ErrNotFound) {
-			return nil, domainauth.ErrInvalidCredentials
-		}
+	if err != nil && !errors.Is(err, userdom.ErrNotFound) {
 		return nil, err
 	}
 
-	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
+	hash, allowed := decoyHash, false
+	if err == nil && !u.SignsInWithVortex() {
+		if _, err := bcrypt.Cost([]byte(u.PasswordHash)); err == nil {
+			hash, allowed = u.PasswordHash, true
+		}
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil || !allowed {
 		return nil, domainauth.ErrInvalidCredentials
 	}
 	if s.membership != nil {

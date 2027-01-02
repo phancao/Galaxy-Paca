@@ -66,6 +66,9 @@ export function ResetPasswordDialog({
 				[ApiErrorCode.Forbidden]: t(
 					"users.resetPasswordDialog.errors.forbidden",
 				),
+				[ApiErrorCode.SignsInWithVortex]: t(
+					"users.resetPasswordDialog.errors.signsInWithVortex",
+				),
 				[ApiErrorCode.InternalError]: t(
 					"users.resetPasswordDialog.errors.internalError",
 				),

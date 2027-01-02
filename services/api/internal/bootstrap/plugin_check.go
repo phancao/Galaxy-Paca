@@ -13,7 +13,6 @@ import (
 
 	"github.com/Paca-AI/api/internal/config"
 	plugindom "github.com/Paca-AI/api/internal/domain/plugin"
-	"github.com/Paca-AI/api/internal/platform/database"
 	pluginrt "github.com/Paca-AI/api/internal/platform/plugin"
 )
 
@@ -93,45 +92,33 @@ func checkTenantPlugins(ctx context.Context, cfg *config.Config, tc config.Tenan
 	return nil
 }
 
-// registeredPlugins reads the registry in a read-only transaction, on a plain
-// connection: the application's own one creates a database that is missing.
+// registeredPlugins reads the registry of a tenant.
 func registeredPlugins(ctx context.Context, tc config.TenantConfig) ([]plugindom.Plugin, error) {
-	db, err := sql.Open("pgx", tc.DSN)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = db.Close() }()
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `SELECT set_config($1, $2, true)`,
-		database.TenantGUC, database.TenantKey(tc.Code)); err != nil {
-		return nil, err
-	}
-	// Through to_jsonb, files_sha256 is NULL where the column does not exist yet.
-	rows, err := tx.QueryContext(ctx, `
-		SELECT name, version, enabled, manifest, COALESCE(to_jsonb(p) -> 'files_sha256', '{}')
-		FROM public.plugins p ORDER BY name`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 	var plugins []plugindom.Plugin
-	for rows.Next() {
-		var p plugindom.Plugin
-		var manifest, files []byte
-		if err := rows.Scan(&p.Name, &p.Version, &p.Enabled, &manifest, &files); err != nil {
-			return nil, err
+	err := readTenant(ctx, tc, func(tx *sql.Tx) error {
+		// Through to_jsonb, files_sha256 is NULL where the column does not exist yet.
+		rows, err := tx.QueryContext(ctx, `
+			SELECT name, version, enabled, manifest, COALESCE(to_jsonb(p) -> 'files_sha256', '{}')
+			FROM public.plugins p ORDER BY name`)
+		if err != nil {
+			return err
 		}
-		if p.Manifest, err = plugindom.UnmarshalManifest(manifest); err != nil {
-			return nil, fmt.Errorf("manifest of %q: %w", p.Name, err)
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var p plugindom.Plugin
+			var manifest, files []byte
+			if err := rows.Scan(&p.Name, &p.Version, &p.Enabled, &manifest, &files); err != nil {
+				return err
+			}
+			if p.Manifest, err = plugindom.UnmarshalManifest(manifest); err != nil {
+				return fmt.Errorf("manifest of %q: %w", p.Name, err)
+			}
+			if err := json.Unmarshal(files, &p.Files); err != nil {
+				return fmt.Errorf("files_sha256 of %q: %w", p.Name, err)
+			}
+			plugins = append(plugins, p)
 		}
-		if err := json.Unmarshal(files, &p.Files); err != nil {
-			return nil, fmt.Errorf("files_sha256 of %q: %w", p.Name, err)
-		}
-		plugins = append(plugins, p)
-	}
-	return plugins, rows.Err()
+		return rows.Err()
+	})
+	return plugins, err
 }
