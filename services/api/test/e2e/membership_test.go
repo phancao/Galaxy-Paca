@@ -165,7 +165,7 @@ func TestE2EMembership(t *testing.T) {
 		want("account closed in Paca", http.StatusUnauthorized)
 	})
 
-	t.Run("a platform token and a password need the membership too", func(t *testing.T) {
+	t.Run("a platform token needs the membership too, and no password replaces it", func(t *testing.T) {
 		const subject = "c9ac37b1-8de3-5172-a47f-c7d8177d11be"
 		app.addAccount(t, "beta", subject, "token@example.test")
 		useToken := func() int {
@@ -175,7 +175,8 @@ func TestE2EMembership(t *testing.T) {
 			return status
 		}
 
-		// The password signs in to the primary tenant.
+		// A password signs in to the primary tenant, but never somebody who signs
+		// in with Vortex (SPA-19168), member or not.
 		id := app.addAccount(t, "galaxy", subject, "token@example.test")
 		hash, err := bcrypt.GenerateFromPassword([]byte("password-1"), bcrypt.MinCost)
 		if err != nil {
@@ -191,25 +192,25 @@ func TestE2EMembership(t *testing.T) {
 				jsonBody(t, map[string]any{"username": "by-password", "password": "password-1"}))
 			return status
 		}
-		want := func(step string, token, password int) {
+		want := func(step string, token int) {
 			t.Helper()
 			if got := useToken(); got != token {
 				t.Errorf("%s: token %d, want %d", step, got, token)
 			}
-			if got := usePassword(); got != password {
-				t.Errorf("%s: password %d, want %d", step, got, password)
+			if got := usePassword(); got != http.StatusUnauthorized {
+				t.Errorf("%s: password %d", step, got)
 			}
 		}
 
 		app.identity.setDown(true)
-		want("identity down", http.StatusServiceUnavailable, http.StatusServiceUnavailable)
+		want("identity down", http.StatusServiceUnavailable)
 		app.identity.setDown(false)
 		app.identity.activate(subject, "galaxy", "beta")
-		want("member of both", http.StatusOK, http.StatusOK)
+		want("member of both", http.StatusOK)
 		app.identity.activate(subject, "galaxy")
-		want("left beta", http.StatusUnauthorized, http.StatusOK)
+		want("left beta", http.StatusUnauthorized)
 		app.identity.activate(subject, "beta")
-		want("left galaxy", http.StatusOK, http.StatusForbidden)
+		want("left galaxy", http.StatusOK)
 	})
 
 	t.Run("leaving one company closes that account only, and returning reopens it", func(t *testing.T) {
