@@ -3,6 +3,8 @@
 		"loading": "Đang tải chợ plugin...",
 		"searchPlaceholder": "Tìm kiếm plugin",
 		"empty": "Không tìm thấy plugin nào trong chợ.",
+		"managedByPlatform": "Plugin ở đây do nền tảng quản lý. Hãy nhờ đội vận hành cài, nâng cấp hoặc gỡ.",
+		"actionFailed": "Chưa thực hiện được. Vui lòng thử lại.",
 		"card": {
 			"installed": "Đã cài đặt",
 			"updateAvailable": "Có bản cập nhật",

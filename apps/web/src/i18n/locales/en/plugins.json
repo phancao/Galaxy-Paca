@@ -3,6 +3,8 @@
 		"loading": "Loading marketplace...",
 		"searchPlaceholder": "Search plugins",
 		"empty": "No marketplace plugins found.",
+		"managedByPlatform": "Plugins here are managed by the platform. Ask whoever runs it to install, upgrade or remove one.",
+		"actionFailed": "That did not work. Please try again.",
 		"card": {
 			"installed": "Installed",
 			"updateAvailable": "Update available",
