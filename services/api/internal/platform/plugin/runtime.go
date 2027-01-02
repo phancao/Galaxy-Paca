@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -164,10 +165,15 @@ func NewRuntime(store *Store, services HostServices, limits ResourceLimits, log 
 }
 
 // FilesStatus returns the outcome of the last check of p's files, made when it
-// was loaded, or checks them now if they never were.
+// was loaded, or checks them now if they never were. While p itself is running
+// its files are the ones it was loaded from: a newer version that failed to
+// start has left other files in the store and a failed check behind (SPA-19155).
 func (r *Runtime) FilesStatus(ctx context.Context, p plugindom.Plugin) FilesStatus {
 	r.mu.RLock()
 	status, known := r.files[p.Name]
+	if inst, ok := r.plugins[p.Name]; ok && inst.plugin.Version == p.Version && maps.Equal(inst.plugin.Files, p.Files) {
+		status, known = FilesStatus{Hashes: inst.files.Hashes}, true
+	}
 	r.mu.RUnlock()
 	if !known {
 		_, _ = r.verifiedFiles(ctx, p)

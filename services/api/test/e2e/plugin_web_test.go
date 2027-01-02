@@ -137,6 +137,9 @@ func TestE2E_PluginWebPartIsTheOneThatWasChecked(t *testing.T) {
 			t.Errorf("the running version: %d %s", status, body)
 		}
 		expect(t, file, http.StatusOK, "second()")
+		if got := app.listed(app.token)[installed]; !got.Enabled || got.LoadError != "" || got.MCPSHA256 == "" {
+			t.Errorf("the running version is listed as %+v", got)
+		}
 		writeFile(t, module, working)
 		writeFile(t, entry(installed), []byte("second()"))
 	})

@@ -95,6 +95,7 @@ com.galaxy.analytics/
   plugin.json          manifest (backend MUST stay a non-null {} — see below)
   build.sh             validate manifest + build frontend & stub backend
   install-prod.sh      copy stores into the galaxy-paca volumes + register via API
+  tests/install-prod.sh  runs install-prod.sh against a throwaway container
   backend/             INERT stub (go.mod + main.go, no deps, no SDK)
   frontend/            Vite + @module-federation/vite remote
     src/config.ts      API base, page size, cache TTL

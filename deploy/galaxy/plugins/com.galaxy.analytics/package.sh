@@ -22,3 +22,7 @@ mkdir -p "$OUT/backend/$PLUGIN_ID/migrations" "$OUT/frontend/$PLUGIN_ID"
 cp backend/backend.wasm plugin.json "$OUT/backend/$PLUGIN_ID/"
 cp -R frontend/dist/. "$OUT/frontend/$PLUGIN_ID/"
 rm -f "$OUT/frontend/$PLUGIN_ID/index.html" "$OUT/frontend/$PLUGIN_ID/assets/remoteEntry.ssr.js"
+
+# The api reads these as its own user, whatever umask this runs under (SPA-19155).
+find "$OUT/backend" "$OUT/frontend" -type d -exec chmod 755 {} +
+find "$OUT/backend" "$OUT/frontend" -type f -exec chmod 644 {} +
