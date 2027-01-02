@@ -25,7 +25,7 @@ const (
 	// askTimeout bounds one question. It is asked while a person waits.
 	askTimeout = 3 * time.Second
 	// rememberFor is how long a "yes" may stand in for an Identity that does
-	// not answer, for API keys only.
+	// not answer, for credentials that are checked on every request.
 	rememberFor = 5 * time.Minute
 )
 
@@ -67,11 +67,10 @@ func NewGate(tenant string, directory Directory, store Store) *Gate {
 // Check asks Identity about the owner of u. It returns nil for a member,
 // ErrNotMember, or ErrMembershipUnavailable.
 //
-// Accounts that are not a Vortex person have no membership to ask about and
-// pass: service accounts, and accounts never linked to Vortex (the break-glass
-// administrator).
+// Accounts that are not a Vortex person have no membership to ask about, and
+// pass.
 func (g *Gate) Check(ctx context.Context, u *userdom.User) error {
-	if u.IsService || u.OIDCSub == "" {
+	if !u.IsVortexPerson() {
 		return nil
 	}
 	return g.CheckSubject(ctx, u.OIDCSub)
@@ -98,7 +97,8 @@ func (g *Gate) CheckSubject(ctx context.Context, subject string) error {
 }
 
 // CheckOrRecall is Check, except that while Identity does not answer, a "yes"
-// not older than rememberFor still counts. Identity is asked every time, so a
+// not older than rememberFor still counts. It is for credentials that are checked
+// on every request: API keys and platform bearer tokens. Identity is asked every time, so a
 // "no" takes effect at once.
 func (g *Gate) CheckOrRecall(ctx context.Context, u *userdom.User) error {
 	err := g.Check(ctx, u)

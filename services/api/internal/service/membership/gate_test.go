@@ -29,7 +29,9 @@ func memberOf(tenants ...string) *vortexidentity.User {
 	return &vortexidentity.User{Status: "active", Tenants: tenants}
 }
 
-var person = &userdom.User{ID: uuid.New(), OIDCSub: "sub-1"}
+const personID = "5d3c1f0e-7a52-4c38-9a53-0c1f5e2b7a10"
+
+var person = &userdom.User{ID: uuid.New(), OIDCSub: personID}
 
 func TestCheck_ReadsTheMembershipTable(t *testing.T) {
 	cases := []struct {
@@ -61,7 +63,9 @@ func TestCheck_AccountsThatAreNoVortexPersonPassUnasked(t *testing.T) {
 	gate := NewGate("acme", dir, nil)
 	for name, u := range map[string]*userdom.User{
 		"never linked":    {ID: uuid.New()},
-		"service account": {ID: uuid.New(), OIDCSub: "svc", IsService: true},
+		"service account": {ID: uuid.New(), OIDCSub: personID, IsService: true},
+		// Identity answers 400 for these, which would be 503 for ever.
+		"no Vortex id": {ID: uuid.New(), OIDCSub: "galaxy-tasks-agent"},
 	} {
 		if err := gate.Check(context.Background(), u); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -121,9 +125,9 @@ func TestCheckOrRecall(t *testing.T) {
 func TestRemember_KeepsTheAnswerToTheLatestQuestion(t *testing.T) {
 	gate := NewGate("acme", &directory{}, nil)
 	now := time.Now()
-	gate.remember("sub-1", answer{askedAt: now, member: false})
-	gate.remember("sub-1", answer{askedAt: now.Add(-time.Second), member: true})
-	if gate.recall("sub-1") {
+	gate.remember(personID, answer{askedAt: now, member: false})
+	gate.remember(personID, answer{askedAt: now.Add(-time.Second), member: true})
+	if gate.recall(personID) {
 		t.Error("an older yes replaced a newer no")
 	}
 }
@@ -150,7 +154,7 @@ func (a *accounts) ReopenByIdentity(context.Context, uuid.UUID) (bool, error) {
 func TestReopen(t *testing.T) {
 	closedFor := func(reason string) *userdom.User {
 		now := time.Now()
-		return &userdom.User{ID: uuid.New(), OIDCSub: "sub-1", DeletedAt: &now, DeactivationReason: reason}
+		return &userdom.User{ID: uuid.New(), OIDCSub: personID, DeletedAt: &now, DeactivationReason: reason}
 	}
 	cases := []struct {
 		name string
@@ -168,7 +172,7 @@ func TestReopen(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &accounts{user: tc.user}
-			u, err := NewGate("acme", &tc.dir, store).Reopen(context.Background(), "sub-1")
+			u, err := NewGate("acme", &tc.dir, store).Reopen(context.Background(), personID)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}

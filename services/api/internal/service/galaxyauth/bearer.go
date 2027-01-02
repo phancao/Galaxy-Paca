@@ -26,6 +26,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	domainauth "github.com/Paca-AI/api/internal/domain/auth"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
 	"github.com/Paca-AI/api/internal/platform/credential"
 	"github.com/Paca-AI/api/internal/platform/vortexidentity"
@@ -97,6 +98,12 @@ func (j *DelegatedJIT) trusts(actor string) bool {
 	return false
 }
 
+// BearerMembership says whether the owner of an account may use this tenant now.
+// Implemented by *membership.Gate.
+type BearerMembership interface {
+	CheckOrRecall(ctx context.Context, u *userdom.User) error
+}
+
 // BearerAuthenticator resolves trusted-issuer bearer tokens to local users.
 // It satisfies the transport middleware's GalaxyBearerAuthenticator contract.
 type BearerAuthenticator struct {
@@ -106,6 +113,10 @@ type BearerAuthenticator struct {
 
 	// jit, when non-nil, enables delegated JIT account creation (SPA-6550).
 	jit *DelegatedJIT
+
+	// membership, when non-nil, must admit the owner of an existing account on
+	// every call (SPA-18987): an account may outlive the membership.
+	membership BearerMembership
 
 	// audience is enforced as the token's aud claim (PACA-C1): a token minted
 	// for a different resource is rejected. It is mandatory — while empty,
@@ -167,6 +178,13 @@ func NewBearerAuthenticator(verifier TokenVerifier, users BearerUserStore, log *
 // Returns the receiver for fluent wiring.
 func (a *BearerAuthenticator) WithResourceAudience(aud string) *BearerAuthenticator {
 	a.audience = strings.TrimSpace(aud)
+	return a
+}
+
+// WithMembership asks m on every call whether the person is still a member.
+// Returns the receiver for fluent wiring.
+func (a *BearerAuthenticator) WithMembership(m BearerMembership) *BearerAuthenticator {
+	a.membership = m
 	return a
 }
 
@@ -288,10 +306,13 @@ func (a *BearerAuthenticator) AuthenticateBearer(ctx context.Context, rawToken, 
 	}
 
 	u, err := a.users.FindByOIDCSub(ctx, principal)
-	if errors.Is(err, userdom.ErrNotFound) && a.jit != nil {
+	switch {
+	case errors.Is(err, userdom.ErrNotFound) && a.jit != nil:
 		// Unknown principal: only a delegation that passes every JIT gate
 		// gets an account; anything else is rejected exactly as before.
 		u, err = a.provisionDelegated(ctx, claims, tokenSub, principal)
+	case err == nil && a.membership != nil:
+		err = a.membership.CheckOrRecall(ctx, u)
 	}
 	if err != nil {
 		return nil, "", fmt.Errorf("galaxyauth: resolve bearer principal: %w", err)
@@ -339,6 +360,9 @@ func (a *BearerAuthenticator) provisionDelegated(ctx context.Context, claims jwt
 			return refuse("the local account for this person is deactivated")
 		}
 		reopened, rerr := a.jit.Gate.Reopen(ctx, principal)
+		if errors.Is(rerr, domainauth.ErrMembershipUnavailable) {
+			return nil, rerr // not a refusal: the caller may try again
+		}
 		if rerr != nil {
 			return refuse("the local account for this person is deactivated: %v", rerr)
 		}

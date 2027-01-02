@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 
 	domainauth "github.com/Paca-AI/api/internal/domain/auth"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
@@ -159,5 +160,30 @@ func TestRefresh_AnOlderTokenCountsFromItsOwnIssue(t *testing.T) {
 	after, err := tm.Verify(pair.RefreshToken)
 	if err != nil || after.SignedInAt == nil || !after.SignedInAt.Equal(before.IssuedAt.Time) {
 		t.Fatalf("sign-in time %v, want %v (%v)", after.SignedInAt, before.IssuedAt, err)
+	}
+}
+
+// A password is a way in like any other.
+func TestLogin_APasswordNeedsTheMembershipToo(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("password-1"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := &stubUserRepo{findByUsername: func(context.Context, string) (*userdom.User, error) {
+		return &userdom.User{ID: uuid.New(), Username: "alice", PasswordHash: string(hash)}, nil
+	}}
+	answer := &membershipAnswer{}
+	svc := authsvc.New(repo, jwttoken.New("test-secret", time.Minute, time.Hour), &usedTokens{}, time.Hour, time.Hour).
+		WithMembership(answer)
+	for _, want := range []error{nil, domainauth.ErrNotMember, domainauth.ErrMembershipUnavailable} {
+		answer.err = want
+		pair, err := svc.Login(context.Background(), "alice", "password-1", false)
+		if !errors.Is(err, want) || (want != nil && pair != nil) {
+			t.Errorf("got %v, want %v", err, want)
+		}
+		// Who is a member is not for somebody without the password.
+		if _, err := svc.Login(context.Background(), "alice", "wrong", false); !errors.Is(err, domainauth.ErrInvalidCredentials) {
+			t.Errorf("wrong password: %v", err)
+		}
 	}
 }

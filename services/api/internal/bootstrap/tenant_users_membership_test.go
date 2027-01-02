@@ -60,7 +60,7 @@ func TestListShowsClosedAccountsOnlyOnRequest(t *testing.T) {
 }
 
 func TestClosingForIdentityAsksIdentityFirst(t *testing.T) {
-	linked := &userdom.User{ID: uuid.New(), OIDCSub: "sub-1"}
+	linked := &userdom.User{ID: uuid.New(), OIDCSub: "5d3c1f0e-7a52-4c38-9a53-0c1f5e2b7a10"}
 	cases := []struct {
 		name   string
 		user   *userdom.User
@@ -72,7 +72,7 @@ func TestClosingForIdentityAsksIdentityFirst(t *testing.T) {
 		{"still a member", linked, fixedGate{}, http.StatusConflict, "STILL_A_MEMBER"},
 		{"identity silent", linked, fixedGate{check: domainauth.ErrMembershipUnavailable}, http.StatusServiceUnavailable, "AUTH_MEMBERSHIP_UNAVAILABLE"},
 		{"not linked", &userdom.User{ID: uuid.New()}, fixedGate{check: domainauth.ErrNotMember}, http.StatusConflict, "NOT_A_VORTEX_PERSON"},
-		{"service account", &userdom.User{ID: uuid.New(), OIDCSub: "svc", IsService: true}, fixedGate{check: domainauth.ErrNotMember}, http.StatusConflict, "NOT_A_VORTEX_PERSON"},
+		{"service account", &userdom.User{ID: uuid.New(), OIDCSub: "5d3c1f0e-7a52-4c38-9a53-0c1f5e2b7a10", IsService: true}, fixedGate{check: domainauth.ErrNotMember}, http.StatusConflict, "NOT_A_VORTEX_PERSON"},
 		{"no Vortex here", linked, nil, http.StatusConflict, "MEMBERSHIP_NOT_CONFIGURED"},
 	}
 	for _, tc := range cases {
@@ -91,8 +91,8 @@ func TestClosingForIdentityAsksIdentityFirst(t *testing.T) {
 }
 
 func TestCreatingAReturningPersonReopensTheirAccount(t *testing.T) {
-	const body = `{"tenant":"tmo","username":"a","password":"x","oidc_sub":"sub-1"}`
-	old := &userdom.User{ID: uuid.New(), Username: "alice", OIDCSub: "sub-1"}
+	const body = `{"tenant":"tmo","username":"a","password":"x","oidc_sub":"5d3c1f0e-7a52-4c38-9a53-0c1f5e2b7a10"}`
+	old := &userdom.User{ID: uuid.New(), Username: "alice", OIDCSub: "5d3c1f0e-7a52-4c38-9a53-0c1f5e2b7a10"}
 
 	svc := &memUserService{failNew: userdom.ErrDeactivated}
 	w := do(t, doorTo(t, svc, fixedGate{reopened: old}), http.MethodPost, "/internal/tenant-users", testSecret, body)

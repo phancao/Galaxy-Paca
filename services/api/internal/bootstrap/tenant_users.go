@@ -305,7 +305,7 @@ func (u *tenantUsersHandler) closeByIdentity(w http.ResponseWriter, r *http.Requ
 		writeEnvelope(w, http.StatusConflict, nil, "DELETE_FAILED", err.Error())
 		return
 	}
-	if x.IsService || x.OIDCSub == "" {
+	if !x.IsVortexPerson() {
 		writeEnvelope(w, http.StatusConflict, nil, "NOT_A_VORTEX_PERSON", "the account is not linked to a Vortex person")
 		return
 	}

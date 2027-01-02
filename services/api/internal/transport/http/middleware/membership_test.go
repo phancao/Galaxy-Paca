@@ -3,10 +3,13 @@ package middleware
 // SPA-18987: "Identity did not answer" is neither a refusal nor a visitor.
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/golang-jwt/jwt/v5"
 
 	domainauth "github.com/Paca-AI/api/internal/domain/auth"
 )
@@ -44,5 +47,26 @@ func TestAPIKey_MembershipAnswers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGalaxyBearer_MembershipAnswers(t *testing.T) {
+	token := signTestRS256(t, jwt.MapClaims{"sub": "person"})
+	for _, tc := range []struct {
+		err  error
+		want int
+		code string
+	}{
+		{domainauth.ErrMembershipUnavailable, http.StatusServiceUnavailable, "AUTH_MEMBERSHIP_UNAVAILABLE"},
+		{domainauth.ErrNotMember, http.StatusUnauthorized, "AUTH_TOKEN_INVALID"},
+	} {
+		auth := &stubGalaxyBearerAuth{err: fmt.Errorf("resolve: %w", tc.err)}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		GalaxyBearer(auth, "galaxy", discardLogger())(http.HandlerFunc(okHandler)).ServeHTTP(w, req)
+		if w.Code != tc.want || !strings.Contains(w.Body.String(), tc.code) {
+			t.Errorf("%v: %d %s", tc.err, w.Code, w.Body.String())
+		}
 	}
 }

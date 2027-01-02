@@ -389,15 +389,15 @@ like any other. `service/membership` asks the question for every way in:
 
 | Way in | "No" | Identity does not answer |
 |---|---|---|
-| Vortex sign-in | 403 `AUTH_NOT_MEMBER` | 503, no session |
+| Sign-in, with Vortex or a password | 403 `AUTH_NOT_MEMBER` | 503, no session |
 | Session refresh | 401, session over | 503, the same refresh token works later |
-| API key (asked on every use) | 401 | a "yes" from the last 5 minutes counts, else 503 |
+| API key, platform bearer token (asked on every use) | 401 | a "yes" from the last 5 minutes counts, else 503 |
 | `user.changed` webhook | account closed in that tenant | 5xx, nothing changes, sent again |
 | `/internal/tenant-users` with `reason=identity` | account closed | 503, nobody closed |
 
 An answer without the person's `tenants` is no answer. Accounts that are not a
-Vortex person are not asked about: `is_service`, never linked (`oidc_sub` empty),
-the shared agent key, and everything on a deployment without Vortex. With Vortex
+Vortex person are not asked about: `is_service`, never linked (`oidc_sub` empty)
+or linked to something that is no Vortex user id, the shared agent key, and everything on a deployment without Vortex. With Vortex
 the API refuses to start without `GALAXY_INTERNAL_SERVICE_SECRET`.
 
 `users.deactivation_reason` says why an account is closed. Only `identity` is

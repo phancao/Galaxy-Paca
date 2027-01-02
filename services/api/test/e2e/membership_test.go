@@ -17,7 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 
 	apikeydom "github.com/Paca-AI/api/internal/domain/apikey"
 	userdom "github.com/Paca-AI/api/internal/domain/user"
@@ -98,10 +100,15 @@ func (a *multiTenantApp) countAccounts(t *testing.T, tenant, subject string) int
 }
 
 func TestE2EMembership(t *testing.T) {
-	app := startMultiTenantApp(t, withVortexSignIn)
+	const bearerAudience = "https://portal.example.test/paca-mcp"
+	issuer, sign := e2eJWKSIssuer(t)
+	app := startMultiTenantApp(t, withVortexSignIn, map[string]string{
+		"GALAXY_TRUSTED_ISSUER": issuer, "GALAXY_BEARER_AUDIENCE": bearerAudience,
+		"AUTH_LOCAL_LOGIN_ENABLED": "true",
+	})
 
 	t.Run("a session lasts as long as the membership", func(t *testing.T) {
-		const subject = "person-session"
+		const subject = "9aff86cd-4f98-5a42-97bd-6e6b0f71a672"
 		id := app.addAccount(t, "beta", subject, "session@example.test")
 		app.identity.activate(subject, "home", "beta") // a guest: home is another company
 		token := app.session(t, "beta", id)
@@ -129,7 +136,7 @@ func TestE2EMembership(t *testing.T) {
 	})
 
 	t.Run("an API key lasts as long as the membership", func(t *testing.T) {
-		const subject = "person-key"
+		const subject = "c4514275-26b7-5d95-9b0c-91c997e8332a"
 		id := app.addAccount(t, "beta", subject, "key@example.test")
 		key := app.apiKey(t, "beta", id)
 		want := func(step string, want int) {
@@ -158,8 +165,55 @@ func TestE2EMembership(t *testing.T) {
 		want("account closed in Paca", http.StatusUnauthorized)
 	})
 
+	t.Run("a platform token and a password need the membership too", func(t *testing.T) {
+		const subject = "c9ac37b1-8de3-5172-a47f-c7d8177d11be"
+		app.addAccount(t, "beta", subject, "token@example.test")
+		useToken := func() int {
+			t.Helper()
+			token := sign(jwt.MapClaims{"sub": subject, "aud": bearerAudience, "tenant": "beta"})
+			status, _, _ := app.send(t, http.MethodGet, "/api/v1/users/me", http.Header{"Authorization": {"Bearer " + token}}, nil)
+			return status
+		}
+
+		// The password signs in to the primary tenant.
+		id := app.addAccount(t, "galaxy", subject, "token@example.test")
+		hash, err := bcrypt.GenerateFromPassword([]byte("password-1"), bcrypt.MinCost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := app.dbs["galaxy"].ExecContext(t.Context(),
+			`UPDATE users SET username = 'by-password', password_hash = $1 WHERE id = $2`, string(hash), id.String()); err != nil {
+			t.Fatal(err)
+		}
+		usePassword := func() int {
+			t.Helper()
+			status, _, _ := app.send(t, http.MethodPost, "/api/v1/auth/login", http.Header{"Content-Type": {"application/json"}},
+				jsonBody(t, map[string]any{"username": "by-password", "password": "password-1"}))
+			return status
+		}
+		want := func(step string, token, password int) {
+			t.Helper()
+			if got := useToken(); got != token {
+				t.Errorf("%s: token %d, want %d", step, got, token)
+			}
+			if got := usePassword(); got != password {
+				t.Errorf("%s: password %d, want %d", step, got, password)
+			}
+		}
+
+		app.identity.setDown(true)
+		want("identity down", http.StatusServiceUnavailable, http.StatusServiceUnavailable)
+		app.identity.setDown(false)
+		app.identity.activate(subject, "galaxy", "beta")
+		want("member of both", http.StatusOK, http.StatusOK)
+		app.identity.activate(subject, "galaxy")
+		want("left beta", http.StatusUnauthorized, http.StatusOK)
+		app.identity.activate(subject, "beta")
+		want("left galaxy", http.StatusOK, http.StatusForbidden)
+	})
+
 	t.Run("leaving one company closes that account only, and returning reopens it", func(t *testing.T) {
-		const subject, email = "person-leaves", "leaves@example.test"
+		const subject, email = "36a92a4a-2fdd-5c88-869f-91eb9fd51009", "leaves@example.test"
 		ids := app.addEverywhere(t, subject, email)
 		step := func(event string, galaxy, beta, gamma bool, tenants ...string) {
 			t.Helper()
@@ -184,7 +238,7 @@ func TestE2EMembership(t *testing.T) {
 	})
 
 	t.Run("while identity does not answer nobody is closed or reopened", func(t *testing.T) {
-		const subject, email = "person-silence", "silence@example.test"
+		const subject, email = "28489fcc-d3f7-5c41-821c-8ae90ec0a17a", "silence@example.test"
 		open := app.addAccount(t, "galaxy", subject, email)
 		shut := app.addAccount(t, "beta", subject, email)
 		if _, err := pgRepo.NewUserRepository(app.dbs["beta"]).CloseByIdentity(t.Context(), shut, subject); err != nil {
@@ -200,7 +254,7 @@ func TestE2EMembership(t *testing.T) {
 	})
 
 	t.Run("an account an admin closed stays closed", func(t *testing.T) {
-		const subject, email = "person-admin", "admin-closed@example.test"
+		const subject, email = "a3980838-b97f-5c5a-81d2-ed4aa666534b", "admin-closed@example.test"
 		id := app.addAccount(t, "beta", subject, email)
 		// Closed once by identity and reopened, so an old reason is no help.
 		repo := pgRepo.NewUserRepository(app.dbs["beta"])
@@ -221,7 +275,7 @@ func TestE2EMembership(t *testing.T) {
 	})
 
 	t.Run("the directory's door closes, lists and reopens", func(t *testing.T) {
-		const subject = "person-door"
+		const subject = "fc0d3bfd-1962-5ed3-85d8-50d772a7d891"
 		secret := http.Header{"X-Service-Secret": {"e2e-service-secret"}}
 		id := app.addAccount(t, "beta", subject, "door@example.test")
 		remove := "/internal/tenant-users?tenant=beta&reason=identity&id=" + id.String()

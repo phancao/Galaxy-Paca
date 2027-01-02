@@ -595,7 +595,8 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 			WithResourceAudience(cfg.Security.GalaxyBearerAudience).
 			WithResourceScopePrefix(cfg.Security.GalaxyResourceScopePrefix).
 			WithFleetScopePrefix(cfg.Security.GalaxyFleetScopePrefix).
-			WithLegacyScopePrefixes(cfg.Security.GalaxyLegacyScopePrefixes)
+			WithLegacyScopePrefixes(cfg.Security.GalaxyLegacyScopePrefixes).
+			WithMembership(membershipGate)
 		// Delegated JIT (SPA-6550): a person reaching Paca through the MCP
 		// gateway before ever opening the web app gets a USER account, once
 		// identity confirms them active and a member of THIS tenant.

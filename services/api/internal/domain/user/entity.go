@@ -52,3 +52,12 @@ type User struct {
 	// the Deactivated… constants, or empty when unknown.
 	DeactivationReason string
 }
+
+// IsVortexPerson reports whether u belongs to a person in Vortex, so that
+// Identity can be asked about them. Service accounts do not, nor do accounts
+// never linked to Vortex (the break-glass administrator) or linked to a subject
+// that is no Vortex user id: Identity only knows people by their UUID.
+func (u *User) IsVortexPerson() bool {
+	id, err := uuid.Parse(u.OIDCSub)
+	return err == nil && id.String() == u.OIDCSub && !u.IsService
+}

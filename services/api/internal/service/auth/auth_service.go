@@ -103,6 +103,11 @@ func (s *Service) Login(ctx context.Context, username, password string, remember
 	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
 		return nil, domainauth.ErrInvalidCredentials
 	}
+	if s.membership != nil {
+		if err := s.membership.Check(ctx, u); err != nil {
+			return nil, err
+		}
+	}
 
 	return s.IssueSession(ctx, u, rememberMe)
 }
