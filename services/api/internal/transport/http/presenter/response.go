@@ -108,6 +108,8 @@ func statusAndCodeFor(err error) (int, apierr.Code) {
 		return http.StatusConflict, apierr.CodeUsernameTaken
 	case errors.Is(err, userdom.ErrIdentityTaken):
 		return http.StatusConflict, apierr.CodeIdentityTaken
+	case errors.Is(err, userdom.ErrIdentityManagedByDirectory):
+		return http.StatusForbidden, apierr.CodeIdentityManagedByDirectory
 	case errors.Is(err, userdom.ErrForbidden):
 		return http.StatusForbidden, apierr.CodeForbidden
 	case errors.Is(err, userdom.ErrInvalidCurrentPassword):
@@ -411,7 +413,8 @@ func httpStatusForCode(code apierr.Code) int {
 	case apierr.CodeUsernameTaken,
 		apierr.CodeAgentConversationBusy:
 		return http.StatusConflict
-	case apierr.CodeForbidden:
+	case apierr.CodeForbidden,
+		apierr.CodeIdentityManagedByDirectory:
 		return http.StatusForbidden
 	case apierr.CodeGlobalRoleNotFound:
 		return http.StatusNotFound

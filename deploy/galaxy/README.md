@@ -42,7 +42,11 @@ từ ngày 0, trước cả lần SSO đầu tiên. JIT login giữ nguyên: fin
 
 - **Chạy ở đâu**: container `galaxy-app-admin-reconcile` (`~/Nexus/Galaxy-Authz`,
   file `reconcile/paca_user_sync.py`), KHÔNG phải stack Paca. Nguồn: identity
-  `GET /internal/users-directory`; đích: admin API qua `PACA_ADMIN_API_KEY`.
+  `GET /internal/users-directory`; đích: `/internal/tenant-users` của Paca, bằng
+  bí mật dịch vụ (`GALAXY_INTERNAL_SERVICE_SECRET` phía Paca).
+- **Email và `oidc_sub` chỉ đổi từ Identity** (SPA-18928): admin API từ chối hai
+  trường này, kể cả khi gọi bằng khoá admin. Vì vậy Galaxy-Authz phải lên bản
+  ghi qua `/internal/tenant-users` cho MỌI tenant TRƯỚC khi hạ bản Paca này.
 - **Env** (trong `~/Nexus/Galaxy-Authz/.app-admin-reconcile.env`):
   `PACA_USER_SYNC=1` (bật), `PACA_USER_SYNC_TENANTS=galaxy` (**hard guard —
   T7: cấm sync user tenant khác vào instance chung**),

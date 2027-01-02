@@ -173,6 +173,15 @@ type OIDCConfig struct {
 // Enabled reports whether OIDC SSO login is configured.
 func (c OIDCConfig) Enabled() bool { return c.Issuer != "" }
 
+// DirectoryOwnsIdentity reports whether account emails and Vortex ids come
+// only from Identity (SPA-18928). True as soon as Vortex identities decide
+// whose account a request uses: browser sign-in (OIDC_ISSUER) or platform
+// bearer tokens (GALAXY_TRUSTED_ISSUER). Both look accounts up by the same
+// column, so one switch covers both.
+func (c *Config) DirectoryOwnsIdentity() bool {
+	return c.OIDC.Enabled() || c.Security.GalaxyTrustedIssuer != ""
+}
+
 // ServerConfig holds HTTP server settings.
 type ServerConfig struct {
 	Port         string

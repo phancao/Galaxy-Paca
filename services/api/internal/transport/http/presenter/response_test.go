@@ -74,6 +74,26 @@ func TestError_DomainMapping(t *testing.T) {
 	}
 }
 
+// SPA-18928: the refusal keeps its own code and status by either way in.
+func TestError_IdentityManagedByDirectory(t *testing.T) {
+	for _, err := range []error{
+		userdom.ErrIdentityManagedByDirectory,
+		apierr.New(apierr.CodeIdentityManagedByDirectory, "managed in Vortex"),
+	} {
+		w := httptest.NewRecorder()
+		Error(w, newTestRequest(""), err)
+
+		var env envelope
+		if decodeErr := json.Unmarshal(w.Body.Bytes(), &env); decodeErr != nil {
+			t.Fatalf("decode response: %v", decodeErr)
+		}
+		if w.Code != http.StatusForbidden || env.ErrorCode != "USER_IDENTITY_MANAGED_BY_DIRECTORY" {
+			t.Fatalf("%v: want 403 USER_IDENTITY_MANAGED_BY_DIRECTORY, got %d %s",
+				err, w.Code, env.ErrorCode)
+		}
+	}
+}
+
 func TestError_APIErrorCodeMapping(t *testing.T) {
 	w := httptest.NewRecorder()
 	r := newTestRequest("")

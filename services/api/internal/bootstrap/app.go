@@ -354,7 +354,8 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 
 	// --- Services -----------------------------------------------------------
 	authService := authsvc.New(userRepo, tokenManager, refreshStore, cfg.JWT.RefreshTTL, cfg.JWT.RefreshSessionTTL)
-	userService := usersvc.New(userRepo, permissionStore, globalRoleRepo)
+	userService := usersvc.New(userRepo, permissionStore, globalRoleRepo,
+		usersvc.DirectoryOwnsIdentity(cfg.DirectoryOwnsIdentity()))
 	globalRoleService := globalrolesvc.NewCachedService(globalrolesvc.New(globalRoleRepo), cacheStore, cfg.Cache.ConfigTTL, log)
 	projectService := projectsvc.NewCachedService(projectsvc.New(projectRepo, taskRepo).WithPluginPermissions(pluginRepo), cacheStore, cfg.Cache.ProjectTTL, cfg.Cache.ConfigTTL, log)
 	taskService := tasksvc.NewCachedService(tasksvc.New(taskRepo).WithWorkflowStatusChecker(rawWorkflowRepo), cacheStore, cfg.Cache.ConfigTTL, log)
@@ -545,7 +546,8 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 		RefreshSessionTTL: cfg.JWT.RefreshSessionTTL,
 	}
 
-	authHandler := handler.NewAuthHandler(authService, cookieCfg)
+	authHandler := handler.NewAuthHandler(authService, cookieCfg).
+		WithIdentityManagedByDirectory(cfg.DirectoryOwnsIdentity())
 	if cfg.LocalLoginEnabled {
 		authHandler = authHandler.WithLocalLogin()
 	}

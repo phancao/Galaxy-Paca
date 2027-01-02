@@ -11,4 +11,8 @@ var (
 	// ErrIdentityTaken indicates the email or oidc_sub is already linked to
 	// another account (Galaxy ADR-038 partial unique indexes).
 	ErrIdentityTaken = errors.New("user: email or oidc_sub already in use")
+	// ErrIdentityManagedByDirectory refuses an email or oidc_sub supplied by
+	// hand on a deployment with Vortex sign-in: both come only from Identity
+	// (SPA-18928).
+	ErrIdentityManagedByDirectory = errors.New("user: email and oidc_sub are managed in Vortex and cannot be set here")
 )

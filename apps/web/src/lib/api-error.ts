@@ -16,6 +16,7 @@ export const ApiErrorCode = {
 	// User domain errors.
 	UserNotFound: "USER_NOT_FOUND",
 	UsernameTaken: "USER_USERNAME_TAKEN",
+	IdentityManagedByDirectory: "USER_IDENTITY_MANAGED_BY_DIRECTORY",
 	InvalidCurrentPassword: "USER_INVALID_CURRENT_PASSWORD",
 	Forbidden: "FORBIDDEN",
 

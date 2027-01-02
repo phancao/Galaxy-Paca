@@ -33,11 +33,20 @@ type OIDCIdentitySetter interface {
 	SetOIDCIdentity(ctx context.Context, userID uuid.UUID, email, sub string) error
 }
 
+// DirectoryOwnsIdentity is the option that says who may write users.email and
+// users.oidc_sub. True on a deployment where people sign in through Vortex:
+// the two columns then come only from the directory sync and from the identity
+// a person signs in with, never from an admin's input (SPA-18928). False, the
+// default, keeps the behavior of a deployment without Vortex.
+type DirectoryOwnsIdentity bool
+
 // Service is the concrete implementation of domain/user.Service.
 type Service struct {
 	repo                   userdom.Repository
 	globalPermissionReader GlobalPermissionReader
 	roleRepo               RoleByNameFinder
+	// directoryOwnsIdentity: see DirectoryOwnsIdentity.
+	directoryOwnsIdentity bool
 }
 
 // ErrRoleResolverRequired indicates a missing role resolver dependency when a
@@ -45,7 +54,8 @@ type Service struct {
 var ErrRoleResolverRequired = errors.New("user svc: role resolver required")
 
 // New returns a configured user Service.
-// Pass optional GlobalPermissionReader and RoleByNameFinder as variadic args.
+// Pass optional GlobalPermissionReader, RoleByNameFinder and
+// DirectoryOwnsIdentity as variadic args.
 func New(repo userdom.Repository, opts ...any) *Service {
 	s := &Service{repo: repo}
 	// Mỗi tuỳ chọn được thử với TỪNG vai nó có thể đảm nhiệm. Dùng `switch`
@@ -57,6 +67,9 @@ func New(repo userdom.Repository, opts ...any) *Service {
 		}
 		if v, ok := opt.(RoleByNameFinder); ok {
 			s.roleRepo = v
+		}
+		if v, ok := opt.(DirectoryOwnsIdentity); ok {
+			s.directoryOwnsIdentity = bool(v)
 		}
 	}
 	return s
@@ -111,6 +124,10 @@ func (s *Service) ListGlobalPermissions(ctx context.Context, id uuid.UUID) ([]st
 // Create registers a new user with a hashed password.
 // If Role is provided, it is resolved to a RoleID via roleRepo.
 func (s *Service) Create(ctx context.Context, in userdom.CreateInput) (*userdom.User, error) {
+	if s.directoryOwnsIdentity && !in.FromDirectory && (in.Email != "" || in.OIDCSub != "") {
+		return nil, userdom.ErrIdentityManagedByDirectory
+	}
+
 	// Check username uniqueness among active users only; a soft-deleted
 	// user's username is freed up for reuse.
 	_, err := s.repo.FindByUsername(ctx, in.Username)
@@ -186,6 +203,13 @@ func (s *Service) UpdateProfile(ctx context.Context, id uuid.UUID, in userdom.Up
 // AdminUpdate applies admin-level changes to any user account.
 // If Role is provided, it is resolved to a RoleID via roleRepo.
 func (s *Service) AdminUpdate(ctx context.Context, id uuid.UUID, in userdom.AdminUpdateInput) (*userdom.User, error) {
+	// A request that so much as names one of the two fields is refused whole,
+	// before any write: dropping the field and saving the rest would tell the
+	// admin a change was made that was not.
+	if s.directoryOwnsIdentity && !in.FromDirectory && (in.Email != nil || in.OIDCSub != nil) {
+		return nil, userdom.ErrIdentityManagedByDirectory
+	}
+
 	u, err := s.repo.FindByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -195,19 +219,20 @@ func (s *Service) AdminUpdate(ctx context.Context, id uuid.UUID, in userdom.Admi
 	// setter (not the generic Update, which deliberately never writes these
 	// columns) — a conflicting email/subject then fails the whole PATCH before
 	// any other field is touched. Empty input = leave unchanged.
-	if in.Email != "" || in.OIDCSub != "" {
+	email, sub := valueOr(in.Email), valueOr(in.OIDCSub)
+	if email != "" || sub != "" {
 		setter, ok := s.repo.(OIDCIdentitySetter)
 		if !ok {
 			return nil, errors.New("user svc: admin update: repository cannot set oidc identity")
 		}
-		if err := setter.SetOIDCIdentity(ctx, id, in.Email, in.OIDCSub); err != nil {
+		if err := setter.SetOIDCIdentity(ctx, id, email, sub); err != nil {
 			return nil, err
 		}
-		if in.Email != "" {
-			u.Email = in.Email
+		if email != "" {
+			u.Email = email
 		}
-		if in.OIDCSub != "" {
-			u.OIDCSub = in.OIDCSub
+		if sub != "" {
+			u.OIDCSub = sub
 		}
 	}
 
@@ -239,6 +264,14 @@ func (s *Service) AdminUpdate(ctx context.Context, id uuid.UUID, in userdom.Admi
 		return nil, err
 	}
 	return u, nil
+}
+
+// valueOr returns the pointed-to string, or "" for a field that was not sent.
+func valueOr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 // ResetPassword replaces a user's password with a new bcrypt hash.

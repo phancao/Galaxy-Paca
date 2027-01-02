@@ -106,7 +106,14 @@ type e2eEnv struct {
 	wikiStub       *wikiStub     // the Wiki the API talks to
 }
 
+// newE2EEnv builds a deployment without Vortex sign-in.
 func newE2EEnv(t *testing.T) *e2eEnv {
+	return newE2EEnvWithIdentityOwner(t, false)
+}
+
+// newE2EEnvWithIdentityOwner builds the environment with the switch bootstrap
+// sets when people sign in through Vortex (SPA-18928).
+func newE2EEnvWithIdentityOwner(t *testing.T, directoryOwnsIdentity bool) *e2eEnv {
 	if os.Getenv("PACA_E2E") != "1" {
 		t.Skip("set PACA_E2E=1 to run e2e tests (requires Docker)")
 	}
@@ -196,7 +203,8 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	authzStore := pgRepo.NewAuthzPermissionStore(db)
 	refreshStore := redisRepo.NewRefreshTokenStore(redisClient)
 	authService := authsvc.New(userRepo, tm, refreshStore, e2eRefreshTTL, e2eRefreshSessionTTL)
-	userService := usersvc.New(userRepo, authzStore, roleRepo)
+	userService := usersvc.New(userRepo, authzStore, roleRepo,
+		usersvc.DirectoryOwnsIdentity(directoryOwnsIdentity))
 	globalRoleService := globalrolesvc.New(roleRepo)
 	projectRepo := pgRepo.NewProjectRepository(db)
 	taskRepo := pgRepo.NewTaskRepository(db)
