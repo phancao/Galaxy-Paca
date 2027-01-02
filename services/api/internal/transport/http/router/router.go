@@ -151,6 +151,8 @@ func New(deps Deps) http.Handler {
 					Patch("/users/{userId}/password", deps.User.ResetPassword)
 				r.With(httpmw.RequirePermissions(deps.Authorizer, httpmw.GlobalScope(), authz.PermissionUsersDelete)).
 					Delete("/users/{userId}", deps.User.DeleteUser)
+				r.With(httpmw.RequirePermissions(deps.Authorizer, httpmw.GlobalScope(), authz.PermissionUsersDelete)).
+					Post("/users/{userId}/reactivate", deps.User.ReactivateUser)
 
 				// Global role management
 				r.With(httpmw.RequirePermissions(deps.Authorizer, httpmw.GlobalScope(), authz.PermissionGlobalRolesRead)).

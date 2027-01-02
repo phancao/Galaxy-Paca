@@ -82,14 +82,19 @@ func (s *Service) GetByID(ctx context.Context, id uuid.UUID) (*userdom.User, err
 
 // List returns a page of users and the total count.
 func (s *Service) List(ctx context.Context, page, pageSize int) ([]*userdom.User, int64, error) {
+	offset, limit := pageBounds(page, pageSize)
+	return s.repo.List(ctx, offset, limit)
+}
+
+// pageBounds turns a page request into offset and limit, clamped.
+func pageBounds(page, pageSize int) (offset, limit int) {
 	if page < 1 {
 		page = 1
 	}
 	if pageSize < 1 || pageSize > 100 {
 		pageSize = 20
 	}
-	offset := (page - 1) * pageSize
-	return s.repo.List(ctx, offset, pageSize)
+	return (page - 1) * pageSize, pageSize
 }
 
 // ListGlobalPermissions returns effective global permissions for the user.
@@ -126,6 +131,18 @@ func (s *Service) ListGlobalPermissions(ctx context.Context, id uuid.UUID) ([]st
 func (s *Service) Create(ctx context.Context, in userdom.CreateInput) (*userdom.User, error) {
 	if s.directoryOwnsIdentity && !in.FromDirectory && (in.Email != "" || in.OIDCSub != "") {
 		return nil, userdom.ErrIdentityManagedByDirectory
+	}
+
+	// A person whose account here is closed gets that one back or none, never a
+	// second one (SPA-18987).
+	if store, ok := s.repo.(userdom.DeactivationStore); ok && in.OIDCSub != "" {
+		known, err := store.FindByOIDCSubIncludingDeleted(ctx, in.OIDCSub)
+		if err == nil && known.DeletedAt != nil {
+			return nil, userdom.ErrDeactivated
+		}
+		if err != nil && !errors.Is(err, userdom.ErrNotFound) {
+			return nil, err
+		}
 	}
 
 	// Check username uniqueness among active users only; a soft-deleted
@@ -317,7 +334,43 @@ func (s *Service) ChangeMyPassword(ctx context.Context, id uuid.UUID, currentPas
 	return s.repo.Update(ctx, u)
 }
 
-// Delete soft-deletes a user.
+// Delete soft-deletes a user on a person's decision.
 func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 	return s.repo.Delete(ctx, id)
+}
+
+// errNoDeactivationStore means the repository cannot tell why an account is
+// closed. Only test stubs lack the capability.
+var errNoDeactivationStore = errors.New("user svc: repository cannot close or reopen accounts by reason")
+
+// DeactivateByIdentity closes an account because Identity no longer lists the
+// person here.
+func (s *Service) DeactivateByIdentity(ctx context.Context, id uuid.UUID) (bool, error) {
+	store, ok := s.repo.(userdom.DeactivationStore)
+	if !ok {
+		return false, errNoDeactivationStore
+	}
+	return store.CloseByIdentity(ctx, id, "")
+}
+
+// Reactivate reopens a closed account on a person's decision.
+func (s *Service) Reactivate(ctx context.Context, id uuid.UUID) (*userdom.User, error) {
+	store, ok := s.repo.(userdom.DeactivationStore)
+	if !ok {
+		return nil, errNoDeactivationStore
+	}
+	if err := store.Reactivate(ctx, id); err != nil {
+		return nil, err
+	}
+	return s.repo.FindByID(ctx, id)
+}
+
+// ListIncludingDeactivated returns a page of users, closed accounts included.
+func (s *Service) ListIncludingDeactivated(ctx context.Context, page, pageSize int) ([]*userdom.User, int64, error) {
+	store, ok := s.repo.(userdom.DeactivationStore)
+	if !ok {
+		return nil, 0, errNoDeactivationStore
+	}
+	offset, limit := pageBounds(page, pageSize)
+	return store.ListIncludingDeactivated(ctx, offset, limit)
 }

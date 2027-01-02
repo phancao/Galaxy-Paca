@@ -25,6 +25,16 @@ const (
 	// does not serve.
 	CodeTenantNotServed Code = "AUTH_TENANT_NOT_SERVED"
 
+	// CodeNotMember represents a person who is not an active member of this
+	// tenant in Vortex.
+	CodeNotMember Code = "AUTH_NOT_MEMBER"
+	// CodeMembershipUnavailable means Vortex could not say whether the person
+	// is a member. The credential is still good: try again.
+	CodeMembershipUnavailable Code = "AUTH_MEMBERSHIP_UNAVAILABLE"
+
+	// CodeUserDeactivated represents an account that only an administrator can
+	// reopen.
+	CodeUserDeactivated Code = "USER_DEACTIVATED"
 	// CodeUserNotFound represents a user that was not found.
 	CodeUserNotFound Code = "USER_NOT_FOUND"
 	// CodeUsernameTaken represents a username that is already taken.

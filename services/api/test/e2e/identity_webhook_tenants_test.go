@@ -48,12 +48,23 @@ type identityStub struct {
 	mu      sync.Mutex
 	tenants map[string][]string // active person -> tenants they belong to
 	asked   int
+	down    bool // answer 503, as an identity service in trouble does
+}
+
+func (s *identityStub) setDown(down bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.down = down
 }
 
 func (s *identityStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked++
+	if s.down {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	id := r.URL.Query().Get("ids")
 	rows := []map[string]any{}
 	if tenants, ok := s.tenants[id]; ok {
@@ -83,7 +94,7 @@ type multiTenantApp struct {
 	identity *identityStub
 }
 
-func startMultiTenantApp(t *testing.T) *multiTenantApp {
+func startMultiTenantApp(t *testing.T, extra ...map[string]string) *multiTenantApp {
 	t.Helper()
 	if os.Getenv("PACA_E2E") != "1" {
 		t.Skip("set PACA_E2E=1 to run e2e tests (requires Docker)")
@@ -142,6 +153,11 @@ func startMultiTenantApp(t *testing.T) *multiTenantApp {
 		"GALAXY_INTERNAL_SERVICE_SECRET": "e2e-service-secret",
 	} {
 		t.Setenv(key, value)
+	}
+	for _, settings := range extra {
+		for key, value := range settings {
+			t.Setenv(key, value)
+		}
 	}
 	cfg, err := config.Load()
 	if err != nil {

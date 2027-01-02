@@ -51,23 +51,29 @@ func (m *Manager) Tenant() string { return m.tenant }
 
 // IssueAccess creates a signed access token for the given claims subject.
 func (m *Manager) IssueAccess(sub, username, role, familyID string, mustChangePassword bool) (string, error) {
-	return m.sign(sub, username, role, familyID, m.accessTTL, "access", false, mustChangePassword)
+	return m.sign(sub, username, role, familyID, m.accessTTL, "access", false, mustChangePassword, nil)
 }
 
 // IssueRefresh creates a signed refresh token with the Manager's default TTL.
 // The session is treated as persistent (rememberMe=true).
 func (m *Manager) IssueRefresh(sub, username, role, familyID string) (string, error) {
-	return m.sign(sub, username, role, familyID, m.refreshTTL, "refresh", true, false)
+	return m.sign(sub, username, role, familyID, m.refreshTTL, "refresh", true, false, nil)
 }
 
 // IssueRefreshWithTTL creates a signed refresh token with an explicit TTL and
 // rememberMe flag. Use this instead of IssueRefresh when the caller needs to
 // honour the user's "remember me" preference.
 func (m *Manager) IssueRefreshWithTTL(sub, username, role, familyID string, rememberMe bool, ttl time.Duration) (string, error) {
-	return m.sign(sub, username, role, familyID, ttl, "refresh", rememberMe, false)
+	return m.sign(sub, username, role, familyID, ttl, "refresh", rememberMe, false, nil)
 }
 
-func (m *Manager) sign(sub, username, role, familyID string, ttl time.Duration, kind string, rememberMe bool, mustChangePassword bool) (string, error) {
+// IssueRefreshSince is IssueRefreshWithTTL for a session that began at
+// signedInAt, which the token then carries.
+func (m *Manager) IssueRefreshSince(signedInAt time.Time, sub, username, role, familyID string, rememberMe bool, ttl time.Duration) (string, error) {
+	return m.sign(sub, username, role, familyID, ttl, "refresh", rememberMe, false, jwt.NewNumericDate(signedInAt))
+}
+
+func (m *Manager) sign(sub, username, role, familyID string, ttl time.Duration, kind string, rememberMe bool, mustChangePassword bool, signedInAt *jwt.NumericDate) (string, error) {
 	now := time.Now()
 	claims := domainauth.Claims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -82,6 +88,7 @@ func (m *Manager) sign(sub, username, role, familyID string, ttl time.Duration, 
 		Kind:               kind,
 		FamilyID:           familyID,
 		RememberMe:         rememberMe,
+		SignedInAt:         signedInAt,
 		MustChangePassword: mustChangePassword,
 		Tenant:             m.tenant,
 	}

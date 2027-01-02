@@ -42,6 +42,7 @@ import (
 	componentsvc "github.com/Paca-AI/api/internal/service/component"
 	galaxyauthsvc "github.com/Paca-AI/api/internal/service/galaxyauth"
 	globalrolesvc "github.com/Paca-AI/api/internal/service/globalrole"
+	membershipsvc "github.com/Paca-AI/api/internal/service/membership"
 	nexussyncsvc "github.com/Paca-AI/api/internal/service/nexussync"
 	notificationsvc "github.com/Paca-AI/api/internal/service/notification"
 	pluginsvc "github.com/Paca-AI/api/internal/service/plugin"
@@ -98,7 +99,9 @@ type tenantApp struct {
 	// userService is the SAME use-case the admin API uses, borrowed by the
 	// platform user plane (tenant_users.go) so both go through one set of
 	// invariants rather than two that can drift.
-	userService          userdom.Service
+	userService userdom.Service
+	// membership asks Identity about this tenant's people; nil without Vortex.
+	membership           memberGate
 	oidc                 *handler.OIDCHandler
 	nexusWebhook         *handler.NexusWebhookHandler // nil when no webhook secret is set
 	publisher            *messaging.Publisher
@@ -350,7 +353,15 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	}
 
 	// --- Services -----------------------------------------------------------
-	authService := authsvc.New(userRepo, tokenManager, refreshStore, cfg.JWT.RefreshTTL, cfg.JWT.RefreshSessionTTL)
+	authService := authsvc.New(userRepo, tokenManager, refreshStore, cfg.JWT.RefreshTTL, cfg.JWT.RefreshSessionTTL).
+		WithSessionMaxTTL(cfg.JWT.SessionMaxTTL)
+	// SPA-18987: where Vortex owns the identities, every way in asks it whether
+	// the person is a member of this tenant. nil without Vortex.
+	var membershipGate *membershipsvc.Gate
+	if cfg.DirectoryOwnsIdentity() {
+		membershipGate = membershipsvc.NewGate(tc.Code, vortexidentity.FromEnv(), userRepo)
+		authService.WithMembership(membershipGate)
+	}
 	userService := usersvc.New(userRepo, permissionStore, globalRoleRepo,
 		usersvc.DirectoryOwnsIdentity(cfg.DirectoryOwnsIdentity()))
 	globalRoleService := globalrolesvc.NewCachedService(globalrolesvc.New(globalRoleRepo), cacheStore, cfg.Cache.ConfigTTL, log)
@@ -418,7 +429,10 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 
 	// --- API Key management -------------------------------------------------
 	apiKeyRepo := pgRepo.NewAPIKeyRepository(db)
-	apiKeyService := apikeysvc.New(apiKeyRepo).WithTenant(tc.Code)
+	apiKeyService := apikeysvc.New(apiKeyRepo).WithTenant(tc.Code).WithOwners(userRepo, nil)
+	if membershipGate != nil {
+		apiKeyService.WithOwners(userRepo, membershipGate)
+	}
 	// Configure the static agent API key so the AI agent service can
 	// authenticate without a database-stored key entry.
 	if cfg.Security.AgentAPIKey != "" {
@@ -547,7 +561,8 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 	if cfg.OIDC.Enabled() {
 		authHandler = authHandler.WithOIDC(cfg.OIDC.ButtonLabel)
 		oidcProvider := oidcplatform.NewProvider(cfg.OIDC.Issuer)
-		galaxyAuthService := galaxyauthsvc.New(userRepo, globalRoleRepo, cfg.OIDC.AutoCreateUsers, cfg.OIDC.DefaultRole, log)
+		galaxyAuthService := galaxyauthsvc.New(userRepo, globalRoleRepo, cfg.OIDC.AutoCreateUsers, cfg.OIDC.DefaultRole, log).
+			WithMembership(membershipGate)
 		oidcHandler = handler.NewOIDCHandler(
 			oidcProvider,
 			handler.OIDCOptions{
@@ -595,6 +610,7 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 				Directory:   directory,
 				Provisioner: galaxyauthsvc.New(userRepo, globalRoleRepo, false, userdom.RoleUser, log),
 				Deleted:     userRepo,
+				Gate:        membershipGate,
 			})
 		}
 		galaxyBearer = bearer
@@ -660,7 +676,7 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 
 	engine := router.New(deps)
 
-	return &tenantApp{
+	app := &tenantApp{
 		code:                 tc.Code,
 		handler:              engine,
 		users:                userRepo,
@@ -673,7 +689,11 @@ func newTenant(cfg *config.Config, tc config.TenantConfig, trustedIssuer *oidcpl
 		notificationConsumer: notificationConsumer,
 		pluginEventConsumer:  pluginEventConsumer,
 		workflowConsumer:     workflowConsumer,
-	}, nil
+	}
+	if membershipGate != nil {
+		app.membership = membershipGate
+	}
+	return app, nil
 }
 
 // Run starts every tenant's consumers and then the one HTTP server.

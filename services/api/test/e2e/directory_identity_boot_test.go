@@ -28,6 +28,8 @@ func TestE2E_IdentityRuleFollowsTheDeploymentConfig(t *testing.T) {
 		"OIDC_REDIRECT_URL":        "https://paca.example.test/callback",
 		"OIDC_TENANT":              "boot",
 		"AUTH_LOCAL_LOGIN_ENABLED": "true", // the way in for this test's admin
+
+		"GALAXY_INTERNAL_SERVICE_SECRET": "e2e-service-secret",
 	}
 	for _, c := range []struct {
 		name    string

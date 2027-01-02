@@ -45,6 +45,14 @@ type RoleFinder interface {
 	FindByName(ctx context.Context, name string) (*globalroledom.GlobalRole, error)
 }
 
+// MembershipGate decides whether a Vortex person may use this tenant now, and
+// gives a returning person their own account back. Implemented by
+// *membership.Gate.
+type MembershipGate interface {
+	CheckSubject(ctx context.Context, subject string) error
+	Reopen(ctx context.Context, subject string) (*userdom.User, error)
+}
+
 // Identity carries the claims extracted from a verified ID token.
 type Identity struct {
 	Subject           string
@@ -60,6 +68,7 @@ type Service struct {
 	autoCreate  bool
 	defaultRole string
 	log         *slog.Logger
+	gate        MembershipGate
 }
 
 // New returns a configured galaxyauth Service.  autoCreate and defaultRole
@@ -74,8 +83,18 @@ func New(users UserStore, roles RoleFinder, autoCreate bool, defaultRole string,
 	}
 }
 
+// WithMembership makes a sign-in depend on the person being a member of this
+// tenant, and returns the receiver for fluent wiring (SPA-18987).
+func (s *Service) WithMembership(gate MembershipGate) *Service {
+	s.gate = gate
+	return s
+}
+
 // ResolveOIDCUser maps a verified OIDC identity to a local user:
-//  1. an account already linked to the subject wins;
+//  0. identity must list the person as a member of this tenant;
+//  1. an account already linked to the subject wins. One that was closed when
+//     the person left is reopened; one closed for any other reason refuses the
+//     sign-in (userdom.ErrDeactivated) instead of being replaced;
 //  2. otherwise an active account with the same email is linked to the
 //     subject;
 //  3. otherwise a new account is JIT-provisioned when auto-create is enabled,
@@ -85,12 +104,29 @@ func (s *Service) ResolveOIDCUser(ctx context.Context, id Identity) (*userdom.Us
 		return nil, fmt.Errorf("galaxyauth: id token has no subject")
 	}
 
+	if s.gate != nil {
+		if err := s.gate.CheckSubject(ctx, id.Subject); err != nil {
+			return nil, err
+		}
+	}
+
 	u, err := s.users.FindByOIDCSub(ctx, id.Subject)
 	if err == nil {
 		return u, nil
 	}
 	if !errors.Is(err, userdom.ErrNotFound) {
 		return nil, err
+	}
+
+	if s.gate != nil {
+		u, err = s.gate.Reopen(ctx, id.Subject)
+		if err == nil {
+			s.log.Info("galaxyauth: reopened the account of a returning member", "user_id", u.ID, "username", u.Username)
+			return u, nil
+		}
+		if !errors.Is(err, userdom.ErrNotFound) {
+			return nil, err
+		}
 	}
 
 	if id.Email != "" {

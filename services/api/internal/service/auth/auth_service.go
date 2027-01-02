@@ -31,6 +31,13 @@ type RefreshTokenStore interface {
 	IsFamilyRevoked(ctx context.Context, familyID string) (bool, error)
 }
 
+// MembershipChecker says whether the owner of an account may use this tenant
+// now: nil, domainauth.ErrNotMember or domainauth.ErrMembershipUnavailable.
+// Implemented by *membership.Gate.
+type MembershipChecker interface {
+	Check(ctx context.Context, u *userdom.User) error
+}
+
 // Service is the concrete implementation of domain/auth.Service.
 type Service struct {
 	users             userdom.Repository
@@ -38,6 +45,35 @@ type Service struct {
 	refreshStore      RefreshTokenStore
 	refreshTTL        time.Duration
 	refreshSessionTTL time.Duration
+	membership        MembershipChecker // nil: nobody to ask (no Vortex)
+	sessionMaxTTL     time.Duration     // 0: no limit
+}
+
+// WithMembership makes every refresh depend on the person still being a member
+// of this tenant (SPA-18987). Returns the receiver for fluent wiring.
+func (s *Service) WithMembership(m MembershipChecker) *Service {
+	s.membership = m
+	return s
+}
+
+// WithSessionMaxTTL bounds a session from the moment of sign-in, however often
+// it is refreshed (SPA-18987). Returns the receiver for fluent wiring.
+func (s *Service) WithSessionMaxTTL(limit time.Duration) *Service {
+	s.sessionMaxTTL = limit
+	return s
+}
+
+// sessionTTL returns how long a refresh token issued now may live in a session
+// that began at signedInAt. Zero or less means the session is over.
+func (s *Service) sessionTTL(rememberMe bool, signedInAt time.Time) time.Duration {
+	ttl := s.refreshTTL
+	if !rememberMe {
+		ttl = s.refreshSessionTTL
+	}
+	if s.sessionMaxTTL > 0 {
+		ttl = min(ttl, time.Until(signedInAt.Add(s.sessionMaxTTL)))
+	}
+	return ttl
 }
 
 // New returns a configured auth Service.
@@ -79,16 +115,14 @@ func (s *Service) IssueSession(_ context.Context, u *userdom.User, rememberMe bo
 	familyID := uuid.NewString()
 	sub := u.ID.String()
 
-	refreshTTL := s.refreshTTL
-	if !rememberMe {
-		refreshTTL = s.refreshSessionTTL
-	}
+	signedInAt := time.Now()
+	refreshTTL := s.sessionTTL(rememberMe, signedInAt)
 
 	access, err := s.tokens.IssueAccess(sub, u.Username, u.Role, familyID, u.MustChangePassword)
 	if err != nil {
 		return nil, err
 	}
-	refresh, err := s.tokens.IssueRefreshWithTTL(sub, u.Username, u.Role, familyID, rememberMe, refreshTTL)
+	refresh, err := s.tokens.IssueRefreshSince(signedInAt, sub, u.Username, u.Role, familyID, rememberMe, refreshTTL)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +152,24 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*domainauth
 		return nil, domainauth.ErrSessionInvalidated
 	}
 
+	// A token from before the sign-in time was recorded counts from its own
+	// issue, so nobody is signed out by the upgrade and the limit still holds.
+	signedInAt := claims.IssuedAt.Time
+	if claims.SignedInAt != nil {
+		signedInAt = claims.SignedInAt.Time
+	}
+	refreshTTL := s.sessionTTL(claims.RememberMe, signedInAt)
+
+	// Anything that cannot be answered right now returns BEFORE the token is
+	// marked as used. Otherwise the retry after a 503 would look like a stolen
+	// token and end the session. A refusal, on the other hand, waits until after
+	// that mark, so a stolen token is still noticed.
+	u, err := s.sessionOwner(ctx, claims.Subject)
+	refused := errors.Is(err, domainauth.ErrSessionInvalidated)
+	if err != nil && !refused {
+		return nil, err
+	}
+
 	// Record use — detect reuse.
 	firstUsedAt, err := s.refreshStore.RecordFirstUse(ctx, claims.ID, s.refreshTTL)
 	if err != nil {
@@ -138,36 +190,51 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*domainauth
 		return nil, domainauth.ErrSessionInvalidated
 	}
 
-	// Look up the user to get the current MustChangePassword flag; this
-	// ensures that if an admin resets the password while the user has an
-	// active session, the very next Refresh call will carry the updated flag.
-	userID, err := uuid.Parse(claims.Subject)
-	if err != nil {
-		return nil, domainauth.ErrSessionInvalidated
-	}
-	u, err := s.users.FindByID(ctx, userID)
-	if err != nil {
+	if refused || refreshTTL <= 0 {
 		return nil, domainauth.ErrSessionInvalidated
 	}
 
-	// Issue a rotated token pair preserving the same session family and
-	// the original remember-me preference so the TTL is consistent across
-	// the entire session lifetime.
-	refreshTTL := s.refreshTTL
-	if !claims.RememberMe {
-		refreshTTL = s.refreshSessionTTL
-	}
-
+	// Issue a rotated token pair preserving the same session family, sign-in
+	// time and remember-me preference. MustChangePassword comes from the account
+	// read above, so an admin's password reset shows in the very next refresh.
 	access, err := s.tokens.IssueAccess(claims.Subject, claims.Username, claims.Role, claims.FamilyID, u.MustChangePassword)
 	if err != nil {
 		return nil, err
 	}
-	refresh, err := s.tokens.IssueRefreshWithTTL(claims.Subject, claims.Username, claims.Role, claims.FamilyID, claims.RememberMe, refreshTTL)
+	refresh, err := s.tokens.IssueRefreshSince(signedInAt, claims.Subject, claims.Username, claims.Role, claims.FamilyID, claims.RememberMe, refreshTTL)
 	if err != nil {
 		return nil, err
 	}
 
 	return &domainauth.TokenPair{AccessToken: access, RefreshToken: refresh, RefreshTTL: refreshTTL}, nil
+}
+
+// sessionOwner returns the account a session belongs to while its owner may use
+// this tenant. ErrSessionInvalidated means they may not; any other error means
+// that could not be found out.
+func (s *Service) sessionOwner(ctx context.Context, subject string) (*userdom.User, error) {
+	userID, err := uuid.Parse(subject)
+	if err != nil {
+		return nil, domainauth.ErrSessionInvalidated
+	}
+	u, err := s.users.FindByID(ctx, userID)
+	if errors.Is(err, userdom.ErrNotFound) {
+		return nil, domainauth.ErrSessionInvalidated
+	}
+	if err != nil {
+		return nil, fmt.Errorf("auth: refresh: read account: %w", err)
+	}
+	if s.membership == nil {
+		return u, nil
+	}
+	err = s.membership.Check(ctx, u)
+	if errors.Is(err, domainauth.ErrNotMember) {
+		return nil, domainauth.ErrSessionInvalidated
+	}
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
 }
 
 // Logout revokes the entire token family so all in-flight refresh tokens for

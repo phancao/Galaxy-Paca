@@ -40,6 +40,13 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: JWT_REFRESH_SESSION_TTL: %w", err)
 	}
+	sessionMaxTTL, err := parseDuration(env("JWT_SESSION_MAX_TTL", "720h"))
+	if err != nil {
+		return nil, fmt.Errorf("config: JWT_SESSION_MAX_TTL: %w", err)
+	}
+	if sessionMaxTTL <= 0 {
+		return nil, fmt.Errorf("config: JWT_SESSION_MAX_TTL must be greater than zero")
+	}
 
 	cookieSecure, err := strconv.ParseBool(env("COOKIE_SECURE", "false"))
 	if err != nil {
@@ -176,6 +183,14 @@ func Load() (*Config, error) {
 		errs = append(errs, fmt.Errorf("config: GALAXY_BEARER_AUDIENCE must be set when GALAXY_TRUSTED_ISSUER is set (or set GALAXY_PORTAL_ORIGIN to an absolute http(s) URL to derive <origin>%s)", bearerAudiencePath))
 	}
 
+	// With Vortex identities, every session refresh and API key asks Identity
+	// whether the person is still a member (SPA-18987). Without the secret
+	// nobody can be asked, and everyone would get a 503 one call at a time.
+	if (oidcIssuer != "" || trustedIssuer != "") &&
+		env("GALAXY_INTERNAL_SERVICE_SECRET", env("INTERNAL_SERVICE_SECRET", "")) == "" {
+		errs = append(errs, fmt.Errorf("config: GALAXY_INTERNAL_SERVICE_SECRET must be set when OIDC_ISSUER or GALAXY_TRUSTED_ISSUER is set"))
+	}
+
 	// ADR-058, mở rộng: MỘT tiến trình phục vụ NHIỀU tenant.
 	//
 	// PACA_TENANTS liệt kê các tenant, tenant đầu tiên là tenant CHÍNH và
@@ -235,6 +250,7 @@ func Load() (*Config, error) {
 			AccessTTL:         accessTTL,
 			RefreshTTL:        refreshTTL,
 			RefreshSessionTTL: refreshSessionTTL,
+			SessionMaxTTL:     sessionMaxTTL,
 		},
 		Admin: AdminConfig{
 			Username: adminUser,

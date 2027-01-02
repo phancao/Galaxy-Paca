@@ -263,7 +263,7 @@ func TestE2ECurrentMembership_DisabledAccount(t *testing.T) {
 
 	// The membership itself was never removed: an account that is active again
 	// has the role it had.
-	if err := f.env.userRepo.Restore(f.env.ctx, f.memberID); err != nil {
+	if err := f.env.userRepo.Reactivate(f.env.ctx, f.memberID); err != nil {
 		t.Fatalf("restore account: %v", err)
 	}
 	f.wantPermissions(t, "tasks.read", "tasks.write")

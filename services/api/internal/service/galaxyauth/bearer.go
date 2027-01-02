@@ -78,6 +78,9 @@ type DelegatedJIT struct {
 	Provisioner DelegatedProvisioner
 	// Deleted detects a locally deprovisioned account for the same subject.
 	Deleted DeletedUserFinder
+	// Gate reopens the account of a person who left and came back. Optional:
+	// without it a closed account always refuses the call.
+	Gate MembershipGate
 }
 
 func (j *DelegatedJIT) complete() bool {
@@ -329,10 +332,19 @@ func (a *BearerAuthenticator) provisionDelegated(ctx context.Context, claims jwt
 	prev, err := a.jit.Deleted.FindByOIDCSubIncludingDeleted(ctx, principal)
 	switch {
 	case err == nil && prev.DeletedAt != nil:
-		// Deprovisioned here (identity sync or a Paca admin). Re-creating
-		// a fresh account would silently undo that; restoring is
-		// nexussync's job, with its own confirmation.
-		return refuse("the local account for this person is deactivated")
+		// Closed here. A fresh account would silently undo that. The gate
+		// reopens this same account when it was closed because the person had
+		// left and identity now lists them again; nothing else is reopened.
+		if a.jit.Gate == nil {
+			return refuse("the local account for this person is deactivated")
+		}
+		reopened, rerr := a.jit.Gate.Reopen(ctx, principal)
+		if rerr != nil {
+			return refuse("the local account for this person is deactivated: %v", rerr)
+		}
+		a.log.Info("galaxyauth: reopened the account of a returning member",
+			"user_id", reopened.ID, "username", reopened.Username, "delegator", actor)
+		return reopened, nil
 	case err == nil:
 		// An active row appeared between the two reads (concurrent JIT).
 		return prev, nil

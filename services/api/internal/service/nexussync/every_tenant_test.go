@@ -38,6 +38,7 @@ func lockedAccount() *mirrorStore {
 	s := linkedAccount()
 	now := time.Now()
 	s.user.DeletedAt = &now
+	s.user.DeactivationReason = userdom.DeactivatedByIdentity
 	return s
 }
 
@@ -74,20 +75,24 @@ func (s *mirrorStore) FindByOIDCSubIncludingDeleted(ctx context.Context, sub str
 	return s.user, nil
 }
 
-func (s *mirrorStore) Delete(ctx context.Context, _ uuid.UUID) error {
+func (s *mirrorStore) CloseByIdentity(ctx context.Context, _ uuid.UUID, _ string) (bool, error) {
 	s.enter(ctx)
 	if s.fail != nil {
-		return s.fail
+		return false, s.fail
 	}
 	now := time.Now()
 	s.user.DeletedAt = &now
-	return nil
+	s.user.DeactivationReason = userdom.DeactivatedByIdentity
+	return true, nil
 }
 
-func (s *mirrorStore) Restore(ctx context.Context, _ uuid.UUID) error {
+func (s *mirrorStore) ReopenByIdentity(ctx context.Context, _ uuid.UUID) (bool, error) {
 	s.enter(ctx)
+	if s.fail != nil {
+		return false, s.fail
+	}
 	s.user.DeletedAt = nil
-	return nil
+	return true, nil
 }
 
 func (s *mirrorStore) active() bool { return s.user.DeletedAt == nil }
@@ -146,10 +151,11 @@ func TestEveryTenant_RestoreNeedsAnAnswerAndMembership(t *testing.T) {
 		outcome              Outcome
 		wantErr              bool
 	}{
-		{name: "member of beta only", person: member, primary: true, beta: true, outcome: OutcomeRestored},
+		{name: "member of beta only", person: member, beta: true, outcome: OutcomeRestored},
 		{name: "not active", person: &vortexidentity.User{ID: "sub-1", Status: "suspended", Tenants: []string{"beta"}}, outcome: OutcomeNoChange},
 		{name: "unknown to identity", lookupErr: vortexidentity.ErrUnknownUser, outcome: OutcomeNoChange},
 		{name: "identity unreachable", lookupErr: errors.New("timeout"), wantErr: true},
+		{name: "no tenant list in the answer", person: &vortexidentity.User{ID: "sub-1", Status: "active"}, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -171,6 +177,67 @@ func TestEveryTenant_RestoreNeedsAnAnswerAndMembership(t *testing.T) {
 				t.Errorf("identity asked %d times", asked)
 			}
 		})
+	}
+}
+
+// SPA-18987: leaving one company closes the account there and nowhere else, the
+// primary included; without a readable answer nobody is closed.
+func TestEveryTenant_AnActiveEventFollowsMembership(t *testing.T) {
+	event := UserChanged{UserID: "sub-1", Status: "active"}
+	cases := []struct {
+		name                 string
+		person               *vortexidentity.User
+		lookupErr            error
+		primary, beta, gamma bool
+		wantErr              bool
+	}{
+		{name: "left the primary", person: &vortexidentity.User{Status: "active", Tenants: []string{"beta", "gamma"}}, beta: true, gamma: true},
+		{name: "left beta", person: &vortexidentity.User{Status: "active", Tenants: []string{"galaxy", "gamma"}}, primary: true, gamma: true},
+		{name: "belongs nowhere", person: &vortexidentity.User{Status: "active", Tenants: []string{}}},
+		{name: "identity unreachable", lookupErr: errors.New("timeout"), primary: true, beta: true, gamma: true, wantErr: true},
+		{name: "no tenant list in the answer", person: &vortexidentity.User{Status: "active"}, primary: true, beta: true, gamma: true, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			primary, beta, gamma := linkedAccount(), linkedAccount(), linkedAccount()
+			all := everyTenant(primary, beta, gamma)
+			all.lookup = func(context.Context, string) (*vortexidentity.User, error) { return tc.person, tc.lookupErr }
+			if _, err := all.ApplyUserChanged(context.Background(), event); (err != nil) != tc.wantErr {
+				t.Fatalf("err %v", err)
+			}
+			if primary.active() != tc.primary || beta.active() != tc.beta || gamma.active() != tc.gamma {
+				t.Errorf("active: primary %v, beta %v, gamma %v", primary.active(), beta.active(), gamma.active())
+			}
+		})
+	}
+}
+
+func TestEveryTenant_OnlyIdentitysOwnClosuresAreReopened(t *testing.T) {
+	for _, reason := range []string{userdom.DeactivatedByAdmin, ""} {
+		account := lockedAccount()
+		account.user.DeactivationReason = reason
+		all := everyTenant(account, &mirrorStore{}, &mirrorStore{})
+		all.lookup = func(context.Context, string) (*vortexidentity.User, error) {
+			return &vortexidentity.User{Status: "active", Tenants: []string{"galaxy"}}, nil
+		}
+		outcome, err := all.ApplyUserChanged(context.Background(), UserChanged{UserID: "sub-1", Status: "active"})
+		if err != nil || outcome != OutcomeNoChange || account.active() {
+			t.Errorf("reason %q: outcome %q, err %v, active %v", reason, outcome, err, account.active())
+		}
+	}
+}
+
+// Sending the event again cannot free a username, so it must not loop forever.
+func TestEveryTenant_AReopeningThatCollidesIsSettledAndReported(t *testing.T) {
+	account := lockedAccount()
+	account.fail = userdom.ErrUsernameTaken
+	all := everyTenant(account, &mirrorStore{}, &mirrorStore{})
+	all.lookup = func(context.Context, string) (*vortexidentity.User, error) {
+		return &vortexidentity.User{Status: "active", Tenants: []string{"galaxy"}}, nil
+	}
+	outcome, err := all.ApplyUserChanged(context.Background(), UserChanged{UserID: "sub-1", Status: "active"})
+	if err != nil || outcome != OutcomeConflict || account.active() {
+		t.Fatalf("outcome %q, err %v, active %v", outcome, err, account.active())
 	}
 }
 

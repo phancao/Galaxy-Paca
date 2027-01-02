@@ -22,22 +22,16 @@ type TenantMirror struct {
 // sends it once per deployment; each tenant keeps its people in its own
 // database.
 //
-// The primary follows the rules of Service unchanged. The others are stricter:
+// Every tenant follows its own membership: identity sends user.changed on
+// membership changes too, so a person who leaves one company is closed there and
+// stays open everywhere else (SPA-18987).
 //
-//   - only an exact oidc_sub link is matched, never the email: another
-//     company's unlinked account with the same address is not known to be the
-//     same person;
-//   - an account is restored only when identity also lists the person as a
-//     member of that tenant. Identity sends user.changed on membership changes
-//     too, so "active" alone would reopen the account of someone who left.
+// The primary alone also matches an unlinked account by email. In another
+// company an unlinked account with the same address is not known to be the same
+// person.
 type EveryTenant struct {
-	tenants []tenantService
-	lookup  func(ctx context.Context, userID string) (*vortexidentity.User, error)
-}
-
-type tenantService struct {
-	code string
-	*Service
+	tenants []*Service
+	lookup  lookupFunc
 }
 
 // NewEveryTenant returns an EveryTenant over primary and the other tenants.
@@ -49,8 +43,9 @@ func NewEveryTenant(primary TenantMirror, others []TenantMirror, log *slog.Logge
 			tenantLog = log.With("tenant", m.Tenant)
 		}
 		s := New(m.Users, tenantLog)
+		s.tenant = m.Tenant
 		s.linkedOnly = i > 0
-		e.tenants = append(e.tenants, tenantService{code: m.Tenant, Service: s})
+		e.tenants = append(e.tenants, s)
 	}
 	return e
 }
@@ -70,24 +65,17 @@ func (e *EveryTenant) ApplyUserChanged(ctx context.Context, evt UserChanged) (Ou
 			// A panic here would end the process, not just the request.
 			defer func() {
 				if p := recover(); p != nil {
-					errs[i] = fmt.Errorf("nexussync: tenant %q: panic: %v", t.code, p)
+					errs[i] = fmt.Errorf("nexussync: tenant %q: panic: %v", t.tenant, p)
 				}
 			}()
 			// The request is bound to the primary; without its own key a
 			// tenant's row-level security shows no row at all.
-			tenantCtx := database.WithTenant(ctx, database.TenantKey(t.code))
-			outcome, err := t.apply(tenantCtx, evt, func(context.Context, string) (bool, error) {
-				u, err := person()
-				if errors.Is(err, vortexidentity.ErrUnknownUser) {
-					return false, nil
-				}
-				if err != nil {
-					return false, err
-				}
-				return u.Active() && (!t.linkedOnly || u.MemberOf(t.code)), nil
+			tenantCtx := database.WithTenant(ctx, database.TenantKey(t.tenant))
+			outcome, err := t.apply(tenantCtx, evt, func(context.Context, string) (*vortexidentity.User, error) {
+				return person()
 			})
 			if err != nil {
-				err = fmt.Errorf("nexussync: tenant %q: %w", t.code, err)
+				err = fmt.Errorf("nexussync: tenant %q: %w", t.tenant, err)
 			}
 			outcomes[i], errs[i] = outcome, err
 		})
@@ -101,15 +89,20 @@ func (e *EveryTenant) ApplyUserChanged(ctx context.Context, evt UserChanged) (Ou
 }
 
 // combine reports what the event did overall: a change in any tenant, else an
-// account that needed none, else nobody by that id anywhere.
+// account that needs an administrator, else one that needed no change, else
+// nobody by that id anywhere.
 func combine(outcomes []Outcome) Outcome {
 	result := OutcomeNotProvisioned
 	for _, o := range outcomes {
 		switch o {
 		case OutcomeDeprovisioned, OutcomeRestored:
 			return o
-		case OutcomeNoChange:
+		case OutcomeConflict:
 			result = o
+		case OutcomeNoChange:
+			if result != OutcomeConflict {
+				result = o
+			}
 		case OutcomeNotProvisioned:
 		}
 	}

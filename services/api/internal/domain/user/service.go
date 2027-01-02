@@ -72,5 +72,13 @@ type Service interface {
 	// currentPassword against the stored hash, then replaces it with
 	// newPassword and clears MustChangePassword.
 	ChangeMyPassword(ctx context.Context, id uuid.UUID, currentPassword, newPassword string) error
+	// Delete closes the account on a person's decision (DeactivatedByAdmin).
 	Delete(ctx context.Context, id uuid.UUID) error
+	// DeactivateByIdentity closes the account because Identity no longer lists
+	// the person here. It reports whether it changed anything.
+	DeactivateByIdentity(ctx context.Context, id uuid.UUID) (bool, error)
+	// Reactivate reopens a closed account on a person's decision.
+	Reactivate(ctx context.Context, id uuid.UUID) (*User, error)
+	// ListIncludingDeactivated is List plus the closed accounts.
+	ListIncludingDeactivated(ctx context.Context, page, pageSize int) ([]*User, int64, error)
 }

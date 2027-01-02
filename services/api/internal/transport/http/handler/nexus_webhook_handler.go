@@ -204,7 +204,7 @@ func (h *NexusWebhookHandler) handleUserChanged(w http.ResponseWriter, r *http.R
 	}
 
 	switch outcome {
-	case nexussync.OutcomeNotProvisioned, nexussync.OutcomeNoChange:
+	case nexussync.OutcomeNotProvisioned, nexussync.OutcomeNoChange, nexussync.OutcomeConflict:
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"skipped": string(outcome)})
 	default:
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"applied": string(outcome)})

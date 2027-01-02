@@ -11,6 +11,9 @@ var (
 	// ErrIdentityTaken indicates the email or oidc_sub is already linked to
 	// another account (Galaxy ADR-038 partial unique indexes).
 	ErrIdentityTaken = errors.New("user: email or oidc_sub already in use")
+	// ErrDeactivated means the person's account here is closed and may not be
+	// reopened, nor replaced by a second one, without a Paca admin (SPA-18987).
+	ErrDeactivated = errors.New("user: account is deactivated; an administrator must reactivate it")
 	// ErrIdentityManagedByDirectory refuses an email or oidc_sub supplied by
 	// hand on a deployment with Vortex sign-in: both come only from Identity
 	// (SPA-18928).

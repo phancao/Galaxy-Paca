@@ -25,9 +25,30 @@ type memUserService struct {
 	updated []uuid.UUID
 	deleted []uuid.UUID
 	failNew error
+
+	closed   []*userdom.User // extra rows of ListIncludingDeactivated
+	byID     *userdom.User
+	departed []uuid.UUID
+}
+
+func (m *memUserService) DeactivateByIdentity(_ context.Context, id uuid.UUID) (bool, error) {
+	m.departed = append(m.departed, id)
+	return true, nil
+}
+
+func (m *memUserService) Reactivate(context.Context, uuid.UUID) (*userdom.User, error) {
+	return nil, errors.New("not used")
+}
+
+func (m *memUserService) ListIncludingDeactivated(context.Context, int, int) ([]*userdom.User, int64, error) {
+	all := append(append([]*userdom.User{}, m.rows...), m.closed...)
+	return all, int64(len(all)), nil
 }
 
 func (m *memUserService) GetByID(context.Context, uuid.UUID) (*userdom.User, error) {
+	if m.byID != nil {
+		return m.byID, nil
+	}
 	return nil, errors.New("not used")
 }
 

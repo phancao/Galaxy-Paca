@@ -13,6 +13,15 @@ const (
 	RoleAdmin = "ADMIN"
 )
 
+// Reasons an account is closed (users.deactivation_reason, migration 000036).
+const (
+	// DeactivatedByIdentity: Identity no longer lists the person as an active
+	// member of this tenant. The only reason that is undone automatically.
+	DeactivatedByIdentity = "identity"
+	// DeactivatedByAdmin: a person closed the account in Paca.
+	DeactivatedByAdmin = "admin"
+)
+
 // User is the core user aggregate.  PasswordHash must never leave the domain
 // boundary; the transport layer uses DTOs without this field.
 type User struct {
@@ -39,4 +48,7 @@ type User struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	DeletedAt *time.Time
+	// DeactivationReason says why a closed account is closed (SPA-18987): one of
+	// the Deactivated… constants, or empty when unknown.
+	DeactivationReason string
 }

@@ -239,6 +239,7 @@ type JWTConfig struct {
 	AccessTTL         time.Duration
 	RefreshTTL        time.Duration // persistent session (remember me = true)
 	RefreshSessionTTL time.Duration // ephemeral session (remember me = false)
+	SessionMaxTTL     time.Duration // whole session, from sign-in, however often refreshed
 }
 
 // StorageConfig holds object-storage settings.

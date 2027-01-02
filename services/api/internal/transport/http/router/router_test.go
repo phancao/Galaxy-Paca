@@ -54,6 +54,15 @@ func (m *mockUserSvc) AdminUpdate(context.Context, uuid.UUID, userdom.AdminUpdat
 func (m *mockUserSvc) ResetPassword(context.Context, uuid.UUID, string) error            { return nil }
 func (m *mockUserSvc) ChangeMyPassword(context.Context, uuid.UUID, string, string) error { return nil }
 func (m *mockUserSvc) Delete(context.Context, uuid.UUID) error                           { return nil }
+func (m *mockUserSvc) DeactivateByIdentity(context.Context, uuid.UUID) (bool, error) {
+	return false, nil
+}
+func (m *mockUserSvc) Reactivate(context.Context, uuid.UUID) (*userdom.User, error) {
+	return &userdom.User{ID: uuid.New(), Username: "alice"}, nil
+}
+func (m *mockUserSvc) ListIncludingDeactivated(context.Context, int, int) ([]*userdom.User, int64, error) {
+	return nil, 0, nil
+}
 
 type mockGlobalRoleSvc struct{}
 
