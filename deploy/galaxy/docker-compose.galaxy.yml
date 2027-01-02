@@ -320,6 +320,10 @@ services:
       AGENTOPS_URL: ${AGENTOPS_URL:-http://agentops-backend:8090}
       GALAXY_IDENTITY_URL: ${GALAXY_IDENTITY_URL:-http://vortex-identity:8086}
       GALAXY_INTERNAL_SERVICE_SECRET: ${GALAXY_INTERNAL_SERVICE_SECRET:-}
+      # Proves to identity that Paca is calling; without it the agent gets no
+      # tools (SPA-19231). Same pair as ai-agent above.
+      GALAXY_APP_ID: ${GALAXY_APP_ID:-}
+      GALAXY_APP_CLIENT_SECRET: ${GALAXY_APP_CLIENT_SECRET:-}
       DOCK_TRIGGER_TIMEOUT_S: ${DOCK_TRIGGER_TIMEOUT_S:-300}
       PACA_VALKEY_URL: ${PACA_VALKEY_URL:-redis://valkey:6379/0}
       PACA_DATABASE_URL: ${PACA_DATABASE_URL:-postgres://${POSTGRES_USER:-paca}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-paca}?sslmode=disable}

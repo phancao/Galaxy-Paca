@@ -47,6 +47,15 @@ PACA_DATABASE_URL, PACA_PUBLIC_URL, LOG_LEVEL):
   GALAXY_IDENTITY_URL            default http://vortex-identity:8086
                                  (needs galaxy_network).
   GALAXY_INTERNAL_SERVICE_SECRET REQUIRED — authenticates the token mint.
+  GALAXY_APP_ID                  Paca's own Application at identity, sent with
+  GALAXY_APP_CLIENT_SECRET       the mint (SPA-19231). Needed for the agent to
+                                 have any tool: the shared secret alone does
+                                 not prove a right to act for the actor, and
+                                 identity then refuses AgentOps the tokens for
+                                 the Paca and Wiki MCP servers. The app must
+                                 also be in identity's
+                                 MINT_USER_ASSERTION_CLIENTS, pinned to
+                                 ``agentops``. Both or neither.
   DOCK_TRIGGER_TIMEOUT_S         default 300 — wall clock per agent run.
 
 Never logs secrets or tokens; identity comes from Paca's signed stream/DB
@@ -55,6 +64,7 @@ rows and the identity-service mint, not from anything client-supplied.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -100,6 +110,29 @@ def caller_headers() -> dict[str, str]:
     """
     name = os.getenv("GALAXY_SERVICE_NAME", "").strip() or DEFAULT_SERVICE_NAME
     return {"X-Service-Name": _UNSAFE_NAME_CHARS.sub("-", name)[:64]}
+
+
+def app_credential_headers() -> dict[str, str]:
+    """``X-App-ID`` + ``X-Client-Secret``: proof to identity that Paca is
+    calling, same variables as ai-agent's mint (SPA-1891). Half a credential
+    counts as none."""
+    app_id = os.getenv("GALAXY_APP_ID", "").strip()
+    app_secret = os.getenv("GALAXY_APP_CLIENT_SECRET", "").strip()
+    if not (app_id and app_secret):
+        return {}
+    return {"X-App-ID": app_id, "X-Client-Secret": app_secret}
+
+
+def is_unproven(token: str) -> bool:
+    """True when identity marked the token ``mint_proof=unproven``. Read only
+    to log it; the signature is not checked and nothing is granted on it."""
+    try:
+        part = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except (IndexError, ValueError):
+        return False
+    return isinstance(claims, dict) and claims.get("mint_proof") == "unproven"
+
 
 SQL_USER = """
 SELECT u.id::text, COALESCE(u.username, ''), COALESCE(u.full_name, ''),
@@ -404,7 +437,7 @@ class DockTrigger(bridge_lib.Bridge):
                 f"{self.identity_url}/internal/mint-service-token",
                 headers={"X-Service-Secret": self.service_secret,
                          "Content-Type": "application/json",
-                         **caller_headers()},
+                         **caller_headers(), **app_credential_headers()},
                 json={"sub": actor.oidc_sub, "aud": "agentops",
                       "ttl_seconds": 900, "extra": extra},
                 timeout=10.0,
@@ -425,6 +458,12 @@ class DockTrigger(bridge_lib.Bridge):
             token = None
         if not token:
             raise MintRefused("HTTP 200 without access_token")
+        if is_unproven(token):
+            log.error(
+                "identity issued an UNPROVEN token: the agent may run without "
+                "any Paca tool. Check GALAXY_APP_ID / GALAXY_APP_CLIENT_SECRET "
+                "here and MINT_USER_ASSERTION_CLIENTS at identity"
+            )
         return token
 
     def wait_or_stop(self, seconds: float) -> None:
