@@ -45,6 +45,9 @@ type resolution struct {
 	// names none. Meaningful only when decided.
 	tenant  string
 	decided bool
+	// proven is set when the credential's signature was verified. An API key
+	// decides without proof: the tenant it names looks it up afterwards.
+	proven bool
 	// narrowTo is set when the request carries a token that did not verify:
 	// the tenant that token claims. It never picks a graph — the request goes
 	// to the primary, whose authentication refuses it — it only keeps the
@@ -117,7 +120,7 @@ func (t tenantResolver) resolve(r *http.Request) (resolution, error) {
 	if !verified {
 		return resolution{narrowTo: tenant}, nil
 	}
-	return resolution{tenant: tenant, decided: true}, nil
+	return resolution{tenant: tenant, decided: true, proven: true}, nil
 }
 
 // tenantOf returns the tenant c names and whether c's signature proved it.

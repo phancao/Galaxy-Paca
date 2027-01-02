@@ -65,10 +65,7 @@
 	}
 
 	handle /plugins/* {
-		@manifest path *remoteEntry.js
-		@chunk not path *remoteEntry.js
-		import plugin_cache @manifest "no-cache"
-		import plugin_cache @chunk "public, max-age=900, immutable"
+		import plugin_cache * "private, no-cache"
 		reverse_proxy api:8080
 	}
 

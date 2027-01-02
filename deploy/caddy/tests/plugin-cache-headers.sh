@@ -11,8 +11,10 @@
 #   - a MISSING file under /plugins/ and /plugins-mcp/ answers 404 WITHOUT
 #     "immutable" (Bugbase 38f43bae: a 404 pinned as immutable for 15 min at
 #     the browser and the CDN edge, even once the plugin was installed);
-#   - an EXISTING chunk still gets "public, max-age=900, immutable";
-#   - remoteEntry.js (stable name) is never immutable;
+#   - an EXISTING file under /plugins/ gets "private, no-cache": what it holds
+#     depends on the tenant (SPA-19088);
+#   - an EXISTING file under /plugins-mcp/ still gets "public, max-age=900,
+#     immutable";
 #   - /plugins/ is answered by the api alone, also where the plugin volume is
 #     still mounted into the gateway (SPA-19088).
 # A file server stands in for the api; web, minio and realtime do not exist
@@ -94,8 +96,8 @@ check() {
 	echo "ok   $path -> $status Cache-Control: ${cc:-<none>}"
 }
 
-check /plugins/demo/assets/chunk-abc123.js 200 'immutable' ''
-check /plugins/demo/assets/remoteEntry.js 200 'no-cache' 'immutable'
+check /plugins/demo/assets/chunk-abc123.js 200 '^private, no-cache$' ''
+check /plugins/demo/assets/remoteEntry.js 200 '^private, no-cache$' ''
 check /plugins/demo/assets/only-in-volume.js 404 '' 'immutable|max-age=[1-9]'
 check /plugins-mcp/demo/mcp.js 200 'immutable' ''
 check /plugins/missing/assets/chunk-zzz.js 404 '' 'immutable|max-age=[1-9]'
