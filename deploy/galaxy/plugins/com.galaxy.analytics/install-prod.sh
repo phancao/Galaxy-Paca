@@ -109,9 +109,10 @@ REPLACING=""
 ok "plugin registered and enabled"
 
 # ── 4. Verify ────────────────────────────────────────────────────────────────
-ENTRY_HEAD=$(curl -fsS "$API_URL/plugins/$PLUGIN_ID/assets/remoteEntry.js" | head -c 6) \
+# Into a file: a reader that stops early makes curl fail, and pipefail reports it.
+curl -fsS -o "$STAGE/served.js" "$API_URL/plugins/$PLUGIN_ID/assets/remoteEntry.js" \
   || fail "gateway does not serve /plugins/$PLUGIN_ID/assets/remoteEntry.js"
-[[ "$ENTRY_HEAD" == "import" ]] || fail "remoteEntry.js served but does not look like an ES module"
+[[ "$(head -c 6 "$STAGE/served.js")" == "import" ]] || fail "remoteEntry.js served but does not look like an ES module"
 ok "gateway serves $API_URL/plugins/$PLUGIN_ID/assets/remoteEntry.js"
 curl -fsS -H "X-API-Key: $API_KEY" "$API_URL/api/v1/plugins" \
   | jq -r --arg n "$PLUGIN_ID" '.data.plugins[] | select(.name == $n) | "ok   registry: \(.name) \(.version) enabled=\(.enabled)"'
