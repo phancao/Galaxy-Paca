@@ -187,3 +187,42 @@ func TestLogin_APasswordNeedsTheMembershipToo(t *testing.T) {
 		}
 	}
 }
+
+// SPA-19181: leaving a company ends the sessions begun before that moment, to
+// the microsecond, and none begun at it or later.
+func TestRefresh_EndsSessionsBegunBeforeTheRevocation(t *testing.T) {
+	ctx := context.Background()
+	revokedAt := time.Now().Add(-time.Hour).Truncate(time.Second).Add(500 * time.Millisecond)
+	u := &userdom.User{ID: uuid.New(), Username: "alice", Role: "USER", SessionsRevokedBefore: &revokedAt}
+	repo := &stubUserRepo{findByID: func(context.Context, uuid.UUID) (*userdom.User, error) { return u, nil }}
+	tm := jwttoken.New("test-secret", 15*time.Minute, 7*24*time.Hour)
+	svc := authsvc.New(repo, tm, &usedTokens{first: map[string]time.Time{}}, 7*24*time.Hour, 24*time.Hour)
+
+	for _, c := range []struct {
+		name  string
+		begun time.Time
+		over  bool
+	}{
+		{"a microsecond before", revokedAt.Add(-time.Microsecond), true},
+		{"at that moment", revokedAt, false},
+		{"a microsecond after", revokedAt.Add(time.Microsecond), false},
+	} {
+		token, err := tm.IssueRefreshSince(c.begun, u.ID.String(), "alice", "ADMIN", "fam", true, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair, err := svc.Refresh(ctx, token)
+		if over := errors.Is(err, domainauth.ErrSessionInvalidated); over != c.over || (err != nil && !over) {
+			t.Fatalf("%s: err %v, want the session over: %v", c.name, err, c.over)
+		}
+		if err != nil {
+			continue
+		}
+		// The rotated token still says when the session began, and the role is the
+		// account's now.
+		claims, err := tm.Verify(pair.RefreshToken)
+		if err != nil || claims.SignedInAt == nil || !claims.SignedInAt.Equal(c.begun) || claims.Role != "USER" {
+			t.Errorf("%s: rotated token %+v, err %v", c.name, claims, err)
+		}
+	}
+}

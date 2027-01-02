@@ -214,6 +214,13 @@ refresh/bearer call (access token still valid up to ~15m — documented residual
 `nexussync_service.go:96-108`); replayed `_id` is deduped (200 `{"deduped":...}`);
 restore only for `oidc_sub`-linked rows after an identity read-back.
 
+`tenant.member.left` (SPA-19181) — `PACA_E2E=1 go test ./test/e2e -run TestE2EMemberLeft`.
+Pass: in the named tenant every API key, session, project membership and global
+role given before `left_at` is over and everything given later works, also when
+the event is late, repeated or out of order; other tenants are unchanged; the
+answer is `{"confirmed": "<_id>"}`, and 5xx without it when a step failed or
+Identity did not answer.
+
 ## 17. SDD → Paca bridge & Fleet plugin — ĐÃ GỠ (27/09/2026)
 
 Cụm SDD không còn trong Paca; không có phép thử.

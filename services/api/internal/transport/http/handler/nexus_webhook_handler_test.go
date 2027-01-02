@@ -34,6 +34,10 @@ func (f applierFunc) ApplyUserChanged(ctx context.Context, evt nexussync.UserCha
 	return f(ctx, evt)
 }
 
+func (applierFunc) ApplyMemberLeft(context.Context, nexussync.MemberLeft) error {
+	return errors.New("not a user.changed event")
+}
+
 func newNexusHandler(apply applierFunc) *handler.NexusWebhookHandler {
 	return handler.NewNexusWebhookHandler([]byte(nexusTestSecret), apply,
 		slog.New(slog.NewTextHandler(io.Discard, nil)))

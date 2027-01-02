@@ -39,7 +39,8 @@ func openGlobalRoleRepoTestDB(t *testing.T) *sqlx.DB {
 			must_change_password INTEGER NOT NULL DEFAULT 0,
 			created_at DATETIME,
 			updated_at DATETIME,
-			deleted_at DATETIME
+			deleted_at DATETIME,
+			role_granted_at DATETIME
 		);`
 	if _, err := db.ExecContext(context.Background(), schema); err != nil {
 		t.Fatalf("create schema: %v", err)

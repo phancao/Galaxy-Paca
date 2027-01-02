@@ -195,18 +195,19 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*domainauth
 		return nil, domainauth.ErrSessionInvalidated
 	}
 
-	if refused || refreshTTL <= 0 {
+	if refused || refreshTTL <= 0 || (u.SessionsRevokedBefore != nil && signedInAt.Before(*u.SessionsRevokedBefore)) {
 		return nil, domainauth.ErrSessionInvalidated
 	}
 
 	// Issue a rotated token pair preserving the same session family, sign-in
-	// time and remember-me preference. MustChangePassword comes from the account
-	// read above, so an admin's password reset shows in the very next refresh.
-	access, err := s.tokens.IssueAccess(claims.Subject, claims.Username, claims.Role, claims.FamilyID, u.MustChangePassword)
+	// time and remember-me preference. MustChangePassword and the role come from
+	// the account read above, so an admin's password reset and a role taken away
+	// (SPA-19181) show in the very next refresh.
+	access, err := s.tokens.IssueAccess(claims.Subject, claims.Username, u.Role, claims.FamilyID, u.MustChangePassword)
 	if err != nil {
 		return nil, err
 	}
-	refresh, err := s.tokens.IssueRefreshSince(signedInAt, claims.Subject, claims.Username, claims.Role, claims.FamilyID, claims.RememberMe, refreshTTL)
+	refresh, err := s.tokens.IssueRefreshSince(signedInAt, claims.Subject, claims.Username, u.Role, claims.FamilyID, claims.RememberMe, refreshTTL)
 	if err != nil {
 		return nil, err
 	}

@@ -32,11 +32,12 @@ type TenantMirror struct {
 type EveryTenant struct {
 	tenants []*Service
 	lookup  lookupFunc
+	log     *slog.Logger
 }
 
 // NewEveryTenant returns an EveryTenant over primary and the other tenants.
 func NewEveryTenant(primary TenantMirror, others []TenantMirror, log *slog.Logger) *EveryTenant {
-	e := &EveryTenant{lookup: lookupVortexUser}
+	e := &EveryTenant{lookup: lookupVortexUser, log: log}
 	for i, m := range append([]TenantMirror{primary}, others...) {
 		tenantLog := log
 		if m.Tenant != "" {

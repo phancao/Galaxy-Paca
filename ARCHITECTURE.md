@@ -326,7 +326,8 @@ applies `user.changed`: non-active/deleted → soft-delete the mirror (cutting t
 refresh path and per-request bearer resolution); active → read the person from
 Identity and close or reopen each `oidc_sub`-linked account to match the answer
 (`handler/nexus_webhook_handler.go`, `service/nexussync/nexussync_service.go`).
-One event is applied to **every** tenant in `PACA_TENANTS`, see §10. **Residual exposure:** a
+One event is applied to **every** tenant in `PACA_TENANTS`, see §10;
+`tenant.member.left` is applied to the one tenant it names. **Residual exposure:** a
 already-issued stateless access token cannot be revoked and survives up to
 `JWT_ACCESS_TTL` (~15m) — documented tradeoff (`nexussync_service.go:96-108`).
 
@@ -408,6 +409,31 @@ existed, wait for `POST /admin/users/{id}/reactivate`; until then sign-in answer
 
 A session ends `JWT_SESSION_MAX_TTL` (30 days) after sign-in, however often it is
 refreshed.
+
+**Leaving a company ends what came before (SPA-19181).** `tenant.member.left`
+names a person, one tenant and the moment `left_at`. In that tenant only, in one
+transaction (`postgres/user_leave_repository.go`), everything the person was given
+before `left_at` ends; what was given at `left_at` or later stays. So a late,
+repeated or out-of-order event gives the same result, also after a return.
+
+| Given | Time compared | Ends by |
+|---|---|---|
+| API key | `api_keys.created_at` | `revoked_at` |
+| Session | sign-in time in the refresh token (`sia`) | `users.sessions_revoked_before`, checked at refresh |
+| Project membership and its role | `project_members.granted_at` (joined again, role set), else `created_at` | soft delete; tasks, comments and authors stay |
+| Global role | `users.role_granted_at`, else `created_at` | back to `USER` |
+
+The account itself follows Identity's answer now: closed (`identity`) when the
+person is not a member, otherwise left as it is. Accounts are matched by exact
+`oidc_sub`, closed ones included; service accounts are never touched. An access
+token already issued lives up to `JWT_ACCESS_TTL` and carries only the rights the
+account still has. A project may be left without an owner, as when a person
+removes its last one; a global admin gives it a new one.
+
+The answer is `{"confirmed": "<_id>"}` only when all of this is done, also when
+there was nothing to end or this process does not serve the tenant. A failure, no
+answer from Identity, or a deployment whose tenant has no name is 5xx; a payload
+without a valid `user_id`, `tenant` or `left_at` (with a time zone) is 400.
 
 Instance-per-tenant is still supported (`GATEWAY_NETWORK_ALIAS` →
 `paca-<tenant>-gateway`, `deploy/galaxy/tenant-template/`) for a tenant that

@@ -6,12 +6,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/Paca-AI/api/internal/apierr"
 	"github.com/Paca-AI/api/internal/service/nexussync"
@@ -97,11 +101,13 @@ func (g *replayGuard) finish(id string, applied bool) {
 	}
 }
 
-// UserChangeApplier applies a verified user.changed event to the local user
+// IdentityEventApplier applies verified identity events to the local user
 // mirror.  Satisfied by nexussync.Service (one tenant) and
 // nexussync.EveryTenant (all tenants this process serves).
-type UserChangeApplier interface {
+type IdentityEventApplier interface {
 	ApplyUserChanged(ctx context.Context, evt nexussync.UserChanged) (nexussync.Outcome, error)
+	// ApplyMemberLeft returns nil only when everything due is done.
+	ApplyMemberLeft(ctx context.Context, evt nexussync.MemberLeft) error
 }
 
 // NexusWebhookHandler implements the ADR-040 identity-sync receiver:
@@ -109,7 +115,7 @@ type UserChangeApplier interface {
 // is registered outside the session-auth middleware, like the OIDC callback.
 type NexusWebhookHandler struct {
 	secret []byte
-	sync   UserChangeApplier
+	sync   IdentityEventApplier
 	log    *slog.Logger
 	replay *replayGuard
 }
@@ -117,21 +123,21 @@ type NexusWebhookHandler struct {
 // NewNexusWebhookHandler returns a NexusWebhookHandler.  secret is the shared
 // webhook secret (VORTEX_WEBHOOK_SECRET, fallback NEXUS_WEBHOOK_SECRET); the
 // caller must not construct the handler with an empty secret.
-func NewNexusWebhookHandler(secret []byte, sync UserChangeApplier, log *slog.Logger) *NexusWebhookHandler {
+func NewNexusWebhookHandler(secret []byte, sync IdentityEventApplier, log *slog.Logger) *NexusWebhookHandler {
 	return &NexusWebhookHandler{secret: secret, sync: sync, log: log, replay: newReplayGuard()}
 }
 
 // WithApplier replaces what events are applied to. Bootstrap calls it on the
 // primary's handler once every tenant exists, before the server starts.
-func (h *NexusWebhookHandler) WithApplier(sync UserChangeApplier) {
+func (h *NexusWebhookHandler) WithApplier(sync IdentityEventApplier) {
 	h.sync = sync
 }
 
 // Handle handles POST /v1/nexus/webhook (ADR-040 §3.3): it verifies the HMAC
-// over the exact raw bytes, applies user.changed events, and acknowledges
-// every other event type with 200 {"ignored": type} — Paca mirrors no groups,
-// dataset grants, or app-admin flags, and a non-2xx would make identity log a
-// delivery failure for a benign event.
+// over the exact raw bytes, applies user.changed and tenant.member.left events,
+// and acknowledges every other event type with 200 {"ignored": type} — Paca
+// mirrors no groups, dataset grants, or app-admin flags, and a non-2xx would
+// make identity log a delivery failure for a benign event.
 func (h *NexusWebhookHandler) Handle(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, nexusMaxBodyBytes))
 	if err != nil {
@@ -154,7 +160,14 @@ func (h *NexusWebhookHandler) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if event.Type != "user.changed" {
+	switch event.Type {
+	case "user.changed":
+	case "tenant.member.left":
+		// Not remembered by replayGuard: applying it again changes nothing, and a
+		// confirmation then always rests on the database, not on memory.
+		h.handleMemberLeft(w, r, event.ID, body)
+		return
+	default:
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"ignored": event.Type})
 		return
 	}
@@ -210,6 +223,56 @@ func (h *NexusWebhookHandler) handleUserChanged(w http.ResponseWriter, r *http.R
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"applied": string(outcome)})
 	}
 	return true
+}
+
+// handleMemberLeft applies tenant.member.left (SPA-19181). Identity sends the
+// event until it is answered {"confirmed": "<_id>"}, so that is said only when
+// everything due is done; anything else is an error status.
+func (h *NexusWebhookHandler) handleMemberLeft(w http.ResponseWriter, r *http.Request, eventID string, body []byte) {
+	evt, err := parseMemberLeft(body)
+	if err != nil {
+		presenter.Error(w, r, apierr.New(apierr.CodeBadRequest, "malformed tenant.member.left payload: "+err.Error()))
+		return
+	}
+	if err := h.sync.ApplyMemberLeft(r.Context(), evt); err != nil {
+		h.log.Error("nexus webhook: tenant.member.left apply failed", "error", err,
+			"vortex_user_id", evt.UserID, "event_tenant", evt.Tenant)
+		presenter.Error(w, r, apierr.New(apierr.CodeInternalError, "tenant.member.left apply failed"))
+		return
+	}
+	answer := map[string]string{"applied": "tenant.member.left"}
+	if eventID != "" {
+		answer["confirmed"] = eventID
+	}
+	httpx.WriteJSON(w, http.StatusOK, answer)
+}
+
+func parseMemberLeft(body []byte) (nexussync.MemberLeft, error) {
+	var evt struct {
+		UserID string `json:"user_id"`
+		Tenant string `json:"tenant"`
+		LeftAt string `json:"left_at"`
+	}
+	if err := json.Unmarshal(body, &evt); err != nil {
+		return nexussync.MemberLeft{}, errors.New("not the expected fields")
+	}
+	id, err := uuid.Parse(evt.UserID)
+	if err != nil || len(evt.UserID) != len(id.String()) {
+		return nexussync.MemberLeft{}, errors.New("user_id must be a UUID")
+	}
+	tenant := strings.TrimSpace(evt.Tenant)
+	if tenant == "" {
+		return nexussync.MemberLeft{}, errors.New("tenant is required")
+	}
+	leftAt, err := time.Parse(time.RFC3339, evt.LeftAt) // the layout requires a zone
+	if err != nil {
+		return nexussync.MemberLeft{}, errors.New("left_at must be an ISO 8601 time with a time zone")
+	}
+	if time.Until(leftAt) > nexusMaxClockDrift {
+		// It would also end what the person is given from now until then.
+		return nexussync.MemberLeft{}, errors.New("left_at is in the future")
+	}
+	return nexussync.MemberLeft{UserID: id.String(), Tenant: tenant, LeftAt: leftAt}, nil
 }
 
 // verifySignature checks the ADR-040 delivery signature: hex HMAC-SHA256 with
