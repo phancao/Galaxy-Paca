@@ -212,21 +212,23 @@ def test_entry_already_acked_by_another_worker_is_not_run(trigger, services):
     assert services.runs == []
 
 
-def test_start_takes_over_only_recent_entries_of_other_consumers(trigger):
-    def entry(message_id, consumer, idle_s):
-        return {"message_id": message_id, "consumer": consumer,
-                "time_since_delivered": int(idle_s * 1000), "times_delivered": 1}
+def test_start_takes_over_only_recent_entries_of_other_consumers(trigger, monkeypatch):
+    monkeypatch.setattr(dt.time, "time", lambda: 2000.0)
+    ranges, claimed = [], []
 
-    claimed = []
-    trigger._paca.xpending_range = lambda stream, *_a: [
-        entry("1-0", "old-container", 30),
-        entry("2-0", "old-container", dt.CLAIM_MAX_IDLE_S + 1),
-        entry("3-0", trigger.consumer, 30),
-    ] if stream == STREAM_ASSIGNMENTS else []
+    def xpending_range(stream, _group, first, last, _count):
+        ranges.append((first, last))
+        return [
+            {"message_id": "1999000-0", "consumer": "old-container"},
+            {"message_id": "1999500-0", "consumer": trigger.consumer},
+        ] if stream == STREAM_ASSIGNMENTS else []
+
+    trigger._paca.xpending_range = xpending_range
     trigger._paca.xclaim = lambda *a: claimed.append(a)
     trigger.claim_left_pending()
+    assert ranges == [("1100000-0", "+")] * 2  # 2000 s - 15 min
     assert claimed == [
-        (STREAM_ASSIGNMENTS, dt.CONSUMER_GROUP, trigger.consumer, 0, ["1-0"])
+        (STREAM_ASSIGNMENTS, dt.CONSUMER_GROUP, trigger.consumer, 0, ["1999000-0"])
     ]
 
 

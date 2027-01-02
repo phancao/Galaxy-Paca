@@ -120,7 +120,7 @@ MINT_REASON_MAX = 200
 
 # Entries another consumer left unacked are taken over at start only when this
 # recent: an older one would surprise the person who has long moved on.
-CLAIM_MAX_IDLE_S = 900.0
+CLAIM_MAX_AGE_S = 900.0
 
 
 class MintUnavailable(Exception):
@@ -556,15 +556,17 @@ class DockTrigger(bridge_lib.Bridge):
         """Take over entries a stopped worker left unacked. The consumer name
         follows the container hostname, which changes with every deploy, so the
         pending sweep alone would never see them. Best effort."""
+        # Entry ids start with their creation time in ms. Bounding the range
+        # itself keeps old leftovers from using up READ_COUNT.
+        oldest = f"{int((time.time() - CLAIM_MAX_AGE_S) * 1000)}-0"
         for stream in (STREAM_ASSIGNMENTS, STREAM_PLUGIN_EVENTS):
             try:
                 ids = [
                     e["message_id"]
                     for e in self.paca().xpending_range(
-                        stream, CONSUMER_GROUP, "-", "+", bridge_lib.READ_COUNT
+                        stream, CONSUMER_GROUP, oldest, "+", bridge_lib.READ_COUNT
                     )
                     if e["consumer"] != self.consumer
-                    and e["time_since_delivered"] <= CLAIM_MAX_IDLE_S * 1000
                 ]
                 if ids:
                     self.paca().xclaim(stream, CONSUMER_GROUP, self.consumer, 0, ids)
