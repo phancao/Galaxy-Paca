@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	userdom "github.com/Paca-AI/api/internal/domain/user"
 )
 
 // SPA-19043: a plugin reads and announces only what belongs to the project of
@@ -108,7 +110,9 @@ func (a *probeApp) join(username, projectID, roleID string) {
 }
 
 func TestE2E_PluginStaysInTheProjectOfTheCall(t *testing.T) {
-	plain := startPluginApp(t, map[string]string{"DB_APP_ROLE": scopeAppRole}, nil)
+	plain := startPluginApp(t, map[string]string{
+		"DB_APP_ROLE": scopeAppRole, "AGENT_API_KEY": e2eAgentKey, "AGENT_HEADER_IMPERSONATION": "enabled",
+	}, nil)
 	options, err := redis.ParseURL(strings.TrimSuffix(sharedRedisURL, "/0") + "/10")
 	if err != nil {
 		t.Fatal(err)
@@ -254,6 +258,45 @@ func TestE2E_PluginStaysInTheProjectOfTheCall(t *testing.T) {
 		}
 		if announced != 5 {
 			t.Errorf("%d events announced, want 5", announced)
+		}
+	})
+
+	// The account agents sign in with may do everything in both projects here,
+	// the agent itself little and only in A.
+	t.Run("an agent's own permissions, not its account's", func(t *testing.T) {
+		for _, project := range []string{projectA, projectB} {
+			app.strings1(`INSERT INTO project_members (project_id, user_id, project_role_id) VALUES ($1, $2, $3) RETURNING id::text`,
+				project, userdom.SystemActorUserID.String(), app.role(project, full))
+		}
+		agent := app.strings1(`INSERT INTO agents (project_id, name, handle, llm_provider, llm_model, llm_api_key_secret, llm_base_url)
+			VALUES ($1, 'probe', 'probe', 'provider', 'model', 'secret', 'http://llm.invalid') RETURNING id::text`, projectA)[0]
+		app.strings1(`INSERT INTO project_members (project_id, agent_id, member_type, project_role_id) VALUES ($1, $2, 'agent', $3) RETURNING id::text`,
+			projectA, agent, app.role(projectA, `{"projects.read":true,"tasks.read":true}`))
+
+		asAgent := func(agentID, project string, want int) map[string]string {
+			t.Helper()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, app.base+"/api/v1/plugins/"+probePlugin+"/projects/"+project+"/run", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("X-API-Key", e2eAgentKey)
+			if agentID != "" {
+				req.Header.Set("X-Agent-ID", agentID)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != want {
+				t.Errorf("agent %q in %s: %d, want %d", agentID, project, resp.StatusCode, want)
+			}
+			return app.answers("request")
+		}
+		expectAnswers(t, "the account", asAgent("", projectA, http.StatusOK), allOfA)
+		expectAnswers(t, "the agent", asAgent(agent, projectA, http.StatusOK), with("tasks A", "task A", "project A", "emit"))
+		if got := asAgent(agent, projectB, http.StatusForbidden); len(got) != 0 {
+			t.Errorf("the plugin ran for a project the agent is not in: %v", got)
 		}
 	})
 }
